@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-consumer-service
+  namespace: crm-digital
+  labels:
+    app: kafka-consumer
+spec:
+  type: ClusterIP
+  clusterIP: None
+  selector:
+    app: kafka-consumer
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: 9090
+      protocol: TCP

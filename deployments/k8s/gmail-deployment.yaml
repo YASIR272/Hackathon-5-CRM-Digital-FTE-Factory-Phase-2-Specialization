@@ -1,0 +1,31 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gmail-deployment
+  namespace: crm-digital
+  labels:
+    app: gmail-integration
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gmail-integration
+  template:
+    metadata:
+      labels:
+        app: gmail-integration
+    spec:
+      containers:
+        - name: gmail-integration
+          image: crm-digital/gmail-integration:latest
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              valueFrom:
+                configMapKeyRef:
+                  name: api-config
+                  key: KAFKA_BOOTSTRAP_SERVERS
+            - name: APP_ENV
+              valueFrom:
+                configMapKeyRef:
+                  name: api-config
+                  key: APP_ENV

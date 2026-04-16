@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: crm-digital
+  labels:
+    project: crm-digital
+    phase: "2"

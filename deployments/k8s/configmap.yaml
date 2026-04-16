@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-config
+  namespace: crm-digital
+  labels:
+    app: crm-digital
+data:
+  APP_ENV: production
+  DATABASE_URL: postgresql://crm_user:changeme@postgres-service:5432/crm_digital
+  KAFKA_BOOTSTRAP_SERVERS: kafka-service:9092
+  LOG_LEVEL: info

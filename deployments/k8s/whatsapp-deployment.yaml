@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: whatsapp-deployment
+  namespace: crm-digital
+  labels:
+    app: whatsapp-integration
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: whatsapp-integration
+  template:
+    metadata:
+      labels:
+        app: whatsapp-integration
+    spec:
+      containers:
+        - name: whatsapp-integration
+          image: crm-digital/whatsapp-integration:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              valueFrom:
+                configMapKeyRef:
+                  name: api-config
+                  key: KAFKA_BOOTSTRAP_SERVERS
+            - name: APP_ENV
+              valueFrom:
+                configMapKeyRef:
+                  name: api-config
+                  key: APP_ENV
