@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-config
+  namespace: crm-staging
+data:
+  SERVICE_NAME: "api"
+  ENVIRONMENT: "local-testing"
+  PORT: "8000"
+  # Kafka topics (not used in local testing but API might reference)
+  KAFKA_TOPIC_INGEST: "customer.ingest"
+  KAFKA_TOPIC_RESPONSES: "agent.responses"
+  # Service URLs (not available in local but prevent crashes)
+  AGENTS_SERVICE_URL: "http://localhost:8001"
+  # Redis (bitnami/redis Helm release, standalone, auth disabled) — web-form rate limiter
+  REDIS_URL: "redis://redis-master.crm-staging.svc.cluster.local:6379/0"

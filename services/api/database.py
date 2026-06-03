@@ -4,7 +4,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from config import settings
 
-DATABASE_URL = (
+# Prefer an explicit DATABASE_URL (k8s/staging/prod); fall back to the
+# discrete postgres_* settings for local bare-metal dev runs.
+DATABASE_URL = settings.database_url or (
     f"postgresql://{settings.postgres_user}:{settings.postgres_password}"
     f"@{settings.postgres_host}:{settings.postgres_port}/{settings.postgres_db}"
 )
