@@ -1,0 +1,48 @@
+# Phase 4 — Staging operational overlay.
+#
+# This overlay composes on top of the Phase 3 manifest base and pins the
+# values that are specific to the live `crm-staging` environment. It is the
+# overlay the Phase 4 deploy.sh renders and applies.
+#
+# Render:
+#   kubectl kustomize phase4/staging
+#
+# Diff against live:
+#   kubectl diff -k phase4/staging
+#
+# NOTE: Real image tags are injected by CI via:
+#   kustomize edit set image crm-phase3/api=<registry>/api@<digest>
+# The tags below are deterministic placeholders for offline validation.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Reuse the Phase 3 base — do NOT copy manifests into phase4/.
+resources:
+  - ../../deployments/k8s/base
+
+namespace: crm-staging
+
+commonLabels:
+  app.kubernetes.io/environment: staging
+  app.kubernetes.io/managed-by: phase4-staging-overlay
+  tier: staging
+
+# Conservative staging replica counts (override base for cost/footprint).
+replicas:
+  - name: api
+    count: 2
+  - name: kafka-consumer
+    count: 2
+
+# Placeholder image tags — CI replaces these with pinned digests at deploy time.
+images:
+  - name: crm-phase3/api
+    newTag: staging-latest
+  - name: crm-phase3/agents
+    newTag: staging-latest
+  - name: crm-phase3/kafka-consumer
+    newTag: staging-latest
+  - name: crm-phase3/gmail-integration
+    newTag: staging-latest
+  - name: crm-phase3/whatsapp-integration
+    newTag: staging-latest

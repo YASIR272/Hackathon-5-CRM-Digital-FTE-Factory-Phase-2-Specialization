@@ -1,0 +1,94 @@
+# Phase 4 — Staging Environment Values
+#
+# Non-secret, environment-specific configuration for crm-staging.
+# This file is the human-readable source of truth for staging knobs.
+# It is consumed two ways:
+#   1. As documentation of the intended staging configuration.
+#   2. As input to CI, which projects these values into a ConfigMap and
+#      into `kustomize edit` calls before apply.
+#
+# ⚠️  SECRETS DO NOT BELONG HERE.
+#     Gmail / Twilio / OpenAI / DB credentials are delivered via the Phase 3
+#     ExternalSecret + ClusterSecretStore (AWS Secrets Manager). This file
+#     only carries non-sensitive config. Anything secret stays a *reference*.
+
+environment: staging
+namespace: crm-staging
+
+# ---- Images -----------------------------------------------------------------
+# CI pins these to immutable digests at deploy time. The channel here is the
+# default the overlay renders with for offline validation.
+images:
+  registry: crm-phase3            # logical registry prefix used in base
+  channel: staging-latest         # CI overrides with @sha256 digest
+  pullPolicy: IfNotPresent
+
+# ---- Replica counts (conservative for staging footprint) --------------------
+replicas:
+  api: 2
+  agents: 1
+  kafka-consumer: 2
+  gmail-integration: 1
+  whatsapp-integration: 1
+  web-form: 1
+  dlq-handler: 1
+
+# ---- Resource requests/limits (staging-sized; right-size after load tests) --
+resources:
+  api:            { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: 500m, memory: 512Mi } }
+  kafka-consumer: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: 500m, memory: 512Mi } }
+  default:        { requests: { cpu: 50m,  memory: 128Mi }, limits: { cpu: 250m, memory: 256Mi } }
+
+# ---- Application config (non-secret) ----------------------------------------
+app:
+  log_level: INFO
+  # Connection targets — hostnames only; credentials arrive via ExternalSecret.
+  database:
+    host: postgres.crm-staging.svc.cluster.local
+    port: 5432
+    name: crm_staging
+    sslmode: require
+    credentials_secret: crm/staging/db        # AWS SM path (reference, not value)
+  kafka:
+    # NOTE: Phase 3 open finding — Kafka was unreachable in-cluster locally.
+    # Validating THIS endpoint on staging is a Phase 4 P0 (see roadmap §3).
+    bootstrap_servers: kafka.crm-staging.svc.cluster.local:9092
+    consumer_group: crm-staging-consumers
+    topics:
+      ingest: crm.ingest
+      dlq: crm.dlq
+  redis:
+    host: redis-master.crm-staging.svc.cluster.local
+    port: 6379
+
+# ---- External integrations (references only — secrets via ExternalSecret) ---
+integrations:
+  gmail:
+    enabled: true
+    credentials_secret: crm/staging/gmail        # T003
+  twilio:
+    enabled: true
+    credentials_secret: crm/staging/twilio       # T003
+  openai:
+    enabled: true
+    credentials_secret: crm/staging/openai       # T003
+    model: gpt-4o-mini                            # cost-conscious for staging
+
+# ---- Observability -----------------------------------------------------------
+observability:
+  metrics_path: /metrics
+  prometheus_scrape: true
+  readiness_probe: /readyz
+  liveness_probe: /livez
+
+# ---- Ingress -----------------------------------------------------------------
+ingress:
+  enabled: true
+  host: api.staging.crm-fte.internal
+  tls: true                                       # cert-manager (Phase 3 T018)
+
+# ---- SLO targets (mirror the 24h gate criteria) -----------------------------
+slo:
+  api_availability: 0.995
+  api_p95_latency_ms: 300
+  message_loss_tolerance: 0

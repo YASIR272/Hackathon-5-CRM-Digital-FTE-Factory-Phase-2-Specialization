@@ -1,0 +1,3 @@
+# Phase 4 runtime artifacts (not source)
+deploy-*.log
+testing/results/
