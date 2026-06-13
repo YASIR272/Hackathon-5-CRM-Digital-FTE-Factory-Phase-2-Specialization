@@ -1,0 +1,16 @@
+{
+  "name": "phase3-webform-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phase 3 / T043 — Playwright E2E for the public web form. Submit → confirmation → ticket → follow-up email, with an ingest-consumer pod-kill chaos scenario.",
+  "scripts": {
+    "test": "playwright test",
+    "test:chaos": "RUN_CHAOS=1 playwright test",
+    "report": "playwright show-report playwright-report/html"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.47.2",
+    "@types/node": "20.14.10",
+    "typescript": "5.5.4"
+  }
+}

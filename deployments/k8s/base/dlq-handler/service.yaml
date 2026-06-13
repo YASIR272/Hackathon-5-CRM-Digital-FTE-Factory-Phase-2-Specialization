@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: dlq-handler
+  labels:
+    app.kubernetes.io/name: dlq-handler
+    app.kubernetes.io/part-of: crm-phase3
+spec:
+  # Headless: the Prometheus scrape target is the pod itself, and there
+  # is no other in-cluster client. Keeping it headless avoids a wasted
+  # ClusterIP allocation and makes the per-pod /metrics target obvious.
+  type: ClusterIP
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: dlq-handler
+    app.kubernetes.io/part-of: crm-phase3
+  ports:
+    - name: metrics
+      port: 8003
+      targetPort: metrics
+      protocol: TCP

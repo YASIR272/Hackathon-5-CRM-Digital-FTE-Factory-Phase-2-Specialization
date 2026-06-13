@@ -37,9 +37,25 @@ deploy is rolled back — no exceptions.
 ## Execution
 
 ```bash
-# Placeholder — implement as phase4/testing/e2e/smoke.sh
-./phase4/testing/e2e/smoke.sh --env staging
+# Implemented as phase4/testing/e2e-smoke.sh (auto port-forward to in-cluster api):
+./phase4/testing/e2e-smoke.sh --pf --ns crm-staging
+# or against an explicit base URL:
+./phase4/testing/e2e-smoke.sh --base http://api.staging.crm-fte.internal
 ```
+
+## Live-API contract notes (verified 2026-06-07 against Kind)
+
+These are the real behaviours the executable smoke encodes — earlier drafts assumed otherwise:
+
+- **No `GET /` route** — use `GET /health` (plus `/livez` `/readyz`). `/` returns 404.
+- **`/metrics`** is mounted at `services/api/main.py` (T030). An api image built before
+  commit `81933df` returns 404 → smoke treats that as a WARN (rebuild/redeploy), not a fail.
+- **Customer email** must use a routable TLD (`@example.com`). The validator rejects the
+  reserved `.test` TLD with HTTP 422 — that is correct behaviour, not a bug.
+- **`POST /api/webform`** enforces (1) CSRF double-submit: header `x-csrf-token` MUST equal
+  cookie `crm_csrf`, and (2) reCAPTCHA v3 whenever `RECAPTCHA_SECRET_KEY` is set. With the
+  staging *dummy* key, a true 202 is unreachable; smoke asserts CSRF passes (403→400
+  `recaptcha_token_required`) and WARNs on the recaptcha gate.
 
 ## On failure
 

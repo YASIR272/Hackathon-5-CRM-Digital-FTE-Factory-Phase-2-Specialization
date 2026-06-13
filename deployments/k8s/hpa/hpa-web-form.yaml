@@ -1,0 +1,26 @@
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: web-form
+  namespace: crm-staging
+  labels:
+    app.kubernetes.io/name: web-form
+    app.kubernetes.io/part-of: crm-phase3
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: web-form
+  # Floor of 2 so a single pod kill cannot ever take the form fully
+  # offline; ceiling of 5 mirrors the per-channel HPA budget set in
+  # T020 and stays well below the api ceiling (10) since the proxy
+  # tier handles less per-pod work than the FastAPI tier.
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

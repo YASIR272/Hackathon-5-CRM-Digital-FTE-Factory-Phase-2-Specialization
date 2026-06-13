@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agents-config
+  labels:
+    app.kubernetes.io/name: agents
+    app.kubernetes.io/part-of: crm-phase3
+data:
+  LOG_LEVEL: "INFO"
+  HTTP_PORT: "8001"
+  METRICS_PATH: "/metrics"
+  API_BASE_URL: "http://api"

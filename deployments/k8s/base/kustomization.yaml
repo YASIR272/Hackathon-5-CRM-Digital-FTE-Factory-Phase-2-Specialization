@@ -1,0 +1,43 @@
+# T016 — Kustomize base for Phase 3 Integration.
+#
+# Reusable base across environments. Environment-specific values
+# (namespace, image tags, replica counts, AWS account IDs) belong in
+# deployments/k8s/overlays/<env>/ — NOT here.
+#
+# Scope:
+#   - External Secrets Operator namespace (cluster-scoped infra resource)
+#   - ClusterSecretStore for AWS Secrets Manager (cluster-scoped)
+#   - Per-service ServiceAccounts (IRSA-annotated placeholders)
+#   - Per-service ExternalSecret resources
+#
+# Not in scope for this base (deferred to later tasks T018+):
+#   - Application Deployments / Services
+#   - Ingress / NetworkPolicies / HPAs
+#
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Common metadata applied to every resource rendered from this base.
+# Overlays may append to (not override) these via their own commonLabels.
+commonLabels:
+  app.kubernetes.io/part-of: crm-phase3
+  app.kubernetes.io/managed-by: kustomize
+
+# External Secrets Operator manifests (T014). Referenced as a sibling
+# kustomization directory so the T014 files remain the single source of
+# truth for the ESO wiring — no copy, no modification.
+#
+# Note on ClusterSecretStore: Kustomize v5's built-in `namespace:`
+# transformer stamps `.metadata.namespace` onto every rendered resource,
+# including cluster-scoped kinds like `ClusterSecretStore`. The Kubernetes
+# API server silently drops that field when creating cluster-scoped
+# objects, so this is cosmetic only — no runtime impact.
+resources:
+  - ../secrets
+  - api
+  - agents
+  - kafka-consumer
+  - gmail-integration
+  - whatsapp-integration
+  - web-form
+  - dlq-handler

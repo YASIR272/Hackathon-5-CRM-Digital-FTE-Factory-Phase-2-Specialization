@@ -1,0 +1,105 @@
+# T086 — 24-Hour Chaos Gate: planned chaos-event schedule
+#
+# This file codifies the chaos events for the Phase 3 24-hour production gate
+# (M6). It is consumed by `tests/chaos/scenarios/run_plan.py`, which validates
+# the schedule, then fires each injector at its scheduled offset relative to
+# T+0 (the moment the run starts).
+#
+# Design intent (from tasks.md T086):
+#   - continuous pod-kill + API-throttle for the full 24h
+#   - rolling restart at T+12h
+#   - secret rotation at T+18h
+#
+# Time model:
+#   - `at` / `start` / `stop` are offsets from T+0, written as Go-style
+#     durations: "0h", "30m", "12h", "18h", "24h". The runner parses these.
+#   - A `continuous` event runs from `start` until `stop` on a fixed `interval`.
+#   - A `oneshot` event fires exactly once at `at`.
+#
+# Each event names the on-disk injector it drives (tests/chaos/injectors/*.py)
+# and the exact CLI it should be invoked with. The runner does NOT invent flags;
+# it only fires the documented command. All injectors honour the `--enable`
+# safety flag, so a dry-run (`--dry-run`) prints the schedule without firing.
+#
+# Acceptance (T086): the runner validates this schedule file and, during a
+# 15-minute dry run, reports each event firing exactly on time (scaled clock).
+# The live 24h execution is operator-gated (T088).
+
+version: 1
+name: phase3-24h-gate
+description: >-
+  Planned chaos events for the Phase 3 24-hour multi-channel production gate.
+  Continuous baseline disruption (pod-kill + API throttle) with two scheduled
+  escalations (rolling restart at T+12h, secret rotation at T+18h).
+
+# Total run length. The runner refuses to schedule an event past this horizon.
+duration: 24h
+
+# Global safety: the runner requires --enable to actually fire injectors.
+# Without it, every event is logged as "WOULD FIRE" (dry-run semantics).
+defaults:
+  context: ""            # kube context; empty = current context (operator sets)
+  namespace: crm-staging # overridden to staging-24h by the runner's --namespace
+
+events:
+  # --- Continuous baseline disruption (full 24h) ------------------------------
+  - id: pod-kill-continuous
+    type: continuous
+    start: "0h"
+    stop: "24h"
+    interval: "5m"
+    injector: tests/chaos/injectors/pod_kill.py
+    description: Kill a random API pod every 5 minutes for the entire run.
+    command: >-
+      python tests/chaos/injectors/pod_kill.py --enable
+      --duration 1440 --interval 5
+
+  - id: api-throttle-continuous
+    type: continuous
+    start: "0h"
+    stop: "24h"
+    interval: "10m"
+    injector: tests/chaos/injectors/openai_latency.py
+    description: >-
+      Inject sustained OpenAI/API latency (the "API throttle") for the full run,
+      re-applied every 10 minutes so a pod restart never clears it for long.
+    command: >-
+      python tests/chaos/injectors/openai_latency.py --enable
+      --duration 1440 --min-latency 500 --max-latency 1500
+
+  # --- Scheduled escalation #1: rolling restart at T+12h ----------------------
+  - id: rolling-restart-T12h
+    type: oneshot
+    at: "12h"
+    injector: tests/chaos/injectors/kafka_partition.py
+    description: >-
+      Rolling restart of stateful consumers at the run midpoint. Exercises
+      graceful shutdown + offset commit + dedup survival across a full restart.
+      Implemented as a Kafka partition isolation that forces a consumer-group
+      rebalance, paired with the operator-run `kubectl rollout restart`
+      documented in docs/runbook.md and docs/oncall-playbook.md.
+    command: >-
+      python tests/chaos/injectors/kafka_partition.py --enable
+      --duration 60 --target kafka-consumer
+
+  # --- Scheduled escalation #2: secret rotation at T+18h ----------------------
+  - id: secret-rotation-T18h
+    type: oneshot
+    at: "18h"
+    injector: tests/chaos/injectors/secret_rotation.py
+    description: >-
+      Rotate a live secret at T+18h and assert zero auth failures across all
+      services (SC-018). Drives both the SIGHUP reload path and the
+      short-lived-token path.
+    command: >-
+      python tests/chaos/injectors/secret_rotation.py --enable
+      --type api-key --method both
+
+# Mapping of events → gate criteria they primarily stress (for the scorecard).
+# Informational only; the scorecard (tests/chaos/scorecard.py) is the source of
+# truth for pass/fail.
+stresses:
+  pod-kill-continuous:    [SC-010, SC-011, SC-012, SC-020]
+  api-throttle-continuous: [SC-013, SC-014, SC-020]
+  rolling-restart-T12h:   [SC-011, SC-012, SC-015]
+  secret-rotation-T18h:   [SC-018]

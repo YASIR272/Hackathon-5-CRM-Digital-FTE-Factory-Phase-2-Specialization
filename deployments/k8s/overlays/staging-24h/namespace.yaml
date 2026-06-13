@@ -1,0 +1,17 @@
+# T084 — Clean namespace for the 24-hour chaos gate.
+#
+# A dedicated, throwaway namespace so the 24h run starts from a known-empty
+# state (fresh DB, fresh Kafka topics) and can be torn down wholesale after the
+# gate without touching the long-lived `crm-staging` environment.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: staging-24h
+  labels:
+    app.kubernetes.io/part-of: crm-phase3
+    app.kubernetes.io/environment: staging-24h
+    # Mirrors the staging Pod Security posture exactly — the gate must run under
+    # the same restricted policy the rest of staging enforces.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

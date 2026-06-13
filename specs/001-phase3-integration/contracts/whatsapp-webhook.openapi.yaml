@@ -1,0 +1,294 @@
+openapi: 3.1.0
+info:
+  title: CRM Digital FTE Factory — WhatsApp (Twilio) webhook contract
+  version: "1.0.0"
+  description: |
+    Inbound webhook contract for WhatsApp messages delivered by Twilio
+    (Sub-phase 5 / US2). Mirrors the form parameters Twilio POSTs to
+    the receiver implemented at
+    `services/whatsapp-integration/src/webhook.py` (T056).
+
+    Authoritative wire contract for both the production endpoint and
+    the contract test in T060.
+
+    Security model
+    --------------
+    Every request is HMAC-SHA1 signed by Twilio. The receiver verifies
+    the signature against the configured account auth token before
+    any business logic runs (see T057). On verification failure the
+    handler returns 403 and emits the canonical security-event log
+    line `event="whatsapp.webhook.security_violation"` with one of
+    these reasons:
+      * `missing_signature_header` — `X-Twilio-Signature` absent or empty
+      * `signature_mismatch`       — HMAC did not match
+      * `empty_auth_token`         — server misconfiguration
+
+    Idempotency
+    -----------
+    Twilio retries 5xx for ~24 hours and treats 4xx (including 403) as
+    fatal-for-this-delivery. The receiver dedupes on `MessageSid` via
+    the shared `processed_messages` table (T058) so a Twilio retry of
+    a previously-acked message produces zero new tickets.
+
+    Operator-gated: live verification requires `TWILIO_AUTH_TOKEN`
+    (and optionally `TWILIO_PREVIOUS_AUTH_TOKEN` during a rotation
+    window) plus `WHATSAPP_PUBLIC_BASE_URL` to be set on the pod.
+  contact:
+    name: CRM Digital FTE Factory
+    url: https://example.invalid/crm
+  license:
+    name: Internal
+servers:
+  - url: https://crm.example.invalid
+    description: Production receiver (behind ingress + TLS termination)
+  - url: http://localhost:8084
+    description: Local dev (use Twilio's `ngrok`-tunneled sandbox to drive)
+tags:
+  - name: whatsapp
+    description: WhatsApp channel ingestion (US2)
+  - name: webhook
+    description: Twilio inbound webhook delivery
+paths:
+  /whatsapp/webhook:
+    post:
+      tags: [whatsapp, webhook]
+      operationId: handleWhatsAppWebhook
+      summary: Receive a Twilio-signed WhatsApp inbound message
+      description: |
+        Twilio posts an `application/x-www-form-urlencoded` body to
+        this endpoint for every inbound WhatsApp message (and also
+        for status callbacks if configured). Order of operations is
+        **verify-before-process**: a forged or mis-signed request is
+        rejected with 403 before the handler reads any of the form
+        fields beyond what the signature math needs.
+
+        Verification steps (any failure → 403 + security-event log):
+          1. `X-Twilio-Signature` header present and non-empty.
+          2. The auth token configured on the pod is non-empty
+             (a missing token is treated as a security violation —
+             alerts fire instead of failing open).
+          3. HMAC-SHA1 of the fully-qualified request URL plus the
+             sorted form parameters, base64-encoded, equals the
+             header.
+
+        On success (200) the receiver dispatches the verified payload
+        to the dedup handler (T058) which claims the `MessageSid` in
+        the shared `processed_messages` table and creates a ticket
+        on first-claim. Duplicate `MessageSid` values short-circuit
+        before any side-effect runs.
+      parameters:
+        - $ref: '#/components/parameters/TwilioSignatureHeader'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TwilioWhatsAppInbound'
+            examples:
+              valid_text_message:
+                summary: Valid inbound text message from a sandbox tester
+                description: |
+                  Body decoded from a real Twilio sandbox webhook.
+                  Signature must be computed against the full URL
+                  (e.g. `https://crm.example.invalid/whatsapp/webhook`)
+                  + these sorted form params using the account auth
+                  token (see T057 for the algorithm).
+                value:
+                  MessageSid: "SMaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  AccountSid: "ACbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  From: "whatsapp:+14155551234"
+                  To: "whatsapp:+14155238886"
+                  Body: "hello from whatsapp"
+                  NumMedia: "0"
+                  ProfileName: "Alice Tester"
+              media_message:
+                summary: Inbound message with one image attachment
+                description: |
+                  Twilio adds `MediaUrl0`, `MediaContentType0` (and
+                  `MediaUrl1`, `…1` for additional media) for media
+                  messages. `NumMedia > 0` is the canonical flag the
+                  receiver branches on.
+                value:
+                  MessageSid: "SMcccccccccccccccccccccccccccccccc"
+                  AccountSid: "ACbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  From: "whatsapp:+14155551234"
+                  To: "whatsapp:+14155238886"
+                  Body: ""
+                  NumMedia: "1"
+                  MediaUrl0: "https://api.twilio.com/2010-04-01/Accounts/ACbb…/Messages/SMcc…/Media/MEee…"
+                  MediaContentType0: "image/jpeg"
+              missing_required_field:
+                summary: Schema-invalid — `MessageSid` missing
+                description: |
+                  Used by the contract test to confirm the schema
+                  rejects payloads missing `MessageSid`. The runtime
+                  receiver does not enforce this directly (Twilio
+                  always sends it) but the schema documents the
+                  invariant for downstream consumers.
+                value:
+                  AccountSid: "ACbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                  From: "whatsapp:+14155551234"
+                  To: "whatsapp:+14155238886"
+                  Body: "hello"
+                  NumMedia: "0"
+      responses:
+        '200':
+          description: |
+            Signature verified and payload dispatched to the dedup
+            handler. Body is empty `application/xml` per Twilio's
+            ack contract (TwiML rendering is the responsibility of
+            T059, not this endpoint).
+          content:
+            application/xml:
+              schema:
+                type: string
+                description: Empty body — Twilio treats any 2xx as ack.
+                examples:
+                  - ""
+        '403':
+          description: |
+            Signature verification failed OR the receiver was
+            misconfigured (no auth token). One canonical
+            security-event log line fires with a `reason` from
+            `{missing_signature_header, signature_mismatch,
+            empty_auth_token}`. Twilio treats 403 as fatal-for-
+            this-delivery and will not retry a forged payload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                missing_header:
+                  value:
+                    detail: "missing_signature_header"
+                tampered_body:
+                  value:
+                    detail: "signature_mismatch"
+        '422':
+          description: |
+            Body parse failed before signature verification ran (a
+            malformed form-encoded body, for example). FastAPI's
+            default validation envelope is returned. The contract
+            test asserts that schema-invalid bodies are documented
+            even though they are vanishingly rare in practice
+            (Twilio's posts always parse).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  parameters:
+    TwilioSignatureHeader:
+      name: X-Twilio-Signature
+      in: header
+      required: true
+      description: |
+        Base64-encoded HMAC-SHA1 of `URL + sorted(form_params)` keyed
+        on the Twilio account auth token. See
+        https://www.twilio.com/docs/usage/security#validating-requests
+        for the algorithm. Verified by the receiver via
+        `services/whatsapp-integration/src/signature.py` (T057).
+      schema:
+        type: string
+        minLength: 1
+        examples:
+          - "h+pq6gXOO8KETxNqHjPK1HhKjXM="
+    CorrelationIdHeader:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: |
+        Optional ingress-supplied correlation id. When absent the
+        receiver falls back to `MessageSid` so every log line on the
+        inbound side carries a stable trace key.
+      schema:
+        type: string
+        minLength: 1
+  schemas:
+    TwilioWhatsAppInbound:
+      type: object
+      description: |
+        Form parameters Twilio sends for an inbound WhatsApp message.
+        Twilio's webhook is form-encoded; the receiver passes the
+        parameter mapping through to the handler verbatim rather
+        than coercing into a rigid Pydantic model — a pinned schema
+        would either break on a new Twilio field or grow into a
+        wrapper that adds no value over `dict[str, str]`. The schema
+        below documents the **stable subset** the receiver and the
+        dedup handler depend on; vendor-specific fields are allowed
+        via `additionalProperties: true`.
+      additionalProperties: true
+      required: [MessageSid, AccountSid, From, To]
+      properties:
+        MessageSid:
+          type: string
+          description: |
+            Twilio-assigned message id. `^SM[a-fA-F0-9]{32}$` in
+            practice. Used by T058 as the dedup key — same SID twice
+            produces exactly one ticket.
+          pattern: '^SM[a-fA-F0-9]{32}$'
+          examples:
+            - "SMaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        AccountSid:
+          type: string
+          description: |
+            Twilio account id. `^AC[a-fA-F0-9]{32}$`. Compared
+            against `TWILIO_ACCOUNT_SID` env to defend against a
+            cross-account misroute (defensive — Twilio would not
+            sign a payload with someone else's auth token).
+          pattern: '^AC[a-fA-F0-9]{32}$'
+          examples:
+            - "ACbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        From:
+          type: string
+          description: |
+            Customer phone in Twilio's `whatsapp:+E.164` format.
+          pattern: '^whatsapp:\+[0-9]{6,20}$'
+          examples:
+            - "whatsapp:+14155551234"
+        To:
+          type: string
+          description: |
+            Business phone the customer messaged.
+          pattern: '^whatsapp:\+[0-9]{6,20}$'
+          examples:
+            - "whatsapp:+14155238886"
+        Body:
+          type: string
+          description: Free-form text body; empty string for media-only messages.
+        NumMedia:
+          type: string
+          description: |
+            String-encoded count of media attachments. `"0"` for
+            text-only messages. Receiver branches on `int(NumMedia)
+            > 0` to fetch media URLs.
+          pattern: '^[0-9]+$'
+        ProfileName:
+          type: string
+          description: WhatsApp profile name from the customer's account.
+        MediaUrl0:
+          type: string
+          format: uri
+          description: |
+            First media-attachment URL when `NumMedia >= 1`. Twilio
+            adds `MediaUrl1`, `MediaUrl2`, … for additional media.
+        MediaContentType0:
+          type: string
+          description: MIME type of the first attachment.
+        WaId:
+          type: string
+          description: Customer's WhatsApp ID (digits only, no `+`).
+          pattern: '^[0-9]{6,20}$'
+    Error:
+      type: object
+      description: Standard FastAPI error envelope.
+      additionalProperties: false
+      required: [detail]
+      properties:
+        detail:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: object

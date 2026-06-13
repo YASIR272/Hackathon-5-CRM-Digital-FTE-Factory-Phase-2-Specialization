@@ -1,0 +1,43 @@
+# T084 — 24-hour chaos gate overlay.
+#
+# A clean, throwaway environment for the Phase 3 24-hour production gate (M6).
+# Identical application stack to `overlays/staging`, projected into a fresh
+# `staging-24h` namespace with a one-shot bootstrap Job that migrates an empty
+# DB and creates fresh Kafka topics (incl. DLQ).
+#
+# Render / apply:
+#   kubectl kustomize deployments/k8s/overlays/staging-24h
+#   kubectl apply -k deployments/k8s/overlays/staging-24h
+#
+# Acceptance (T084): `kubectl get all -n staging-24h` shows the full stack
+# healthy before T+0. (Live apply is operator-gated — see docs/24h-preflight-checklist.md.)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - namespace.yaml
+  - bootstrap-script-configmap.yaml
+  - bootstrap-job.yaml
+
+namespace: staging-24h
+
+commonLabels:
+  app.kubernetes.io/environment: staging-24h
+  tier: staging-24h
+
+# Same image channel as staging; CI pins real tags via `kustomize edit set image`.
+# The db-bootstrap image is overlay-only (drives migrations + topic creation).
+images:
+  - name: crm-phase3/api
+    newTag: staging-latest
+  - name: crm-phase3/agents
+    newTag: staging-latest
+  - name: crm-phase3/kafka-consumer
+    newTag: staging-latest
+  - name: crm-phase3/gmail-integration
+    newTag: staging-latest
+  - name: crm-phase3/whatsapp-integration
+    newTag: staging-latest
+  - name: crm-phase3/db-bootstrap
+    newTag: staging-24h

@@ -1,0 +1,37 @@
+# Ingress for the api Service in crm-staging.
+#
+# $STAGING_DOMAIN is substituted at apply time with `envsubst`:
+#   export STAGING_DOMAIN=api.staging.example.com
+#   envsubst < deployments/k8s/ingress/api-ingress.yaml | kubectl apply -f -
+#
+# Start with the staging ClusterIssuer; promote to letsencrypt-prod only
+# after an end-to-end issuance with the staging issuer has been verified.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api
+  namespace: crm-staging
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/part-of: crm-phase3
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-staging
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTP"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - ${STAGING_DOMAIN}
+      secretName: api-staging-tls
+  rules:
+    - host: ${STAGING_DOMAIN}
+      http:
+        paths:
+          - path: /healthz
+            pathType: Prefix
+            backend:
+              service:
+                name: api
+                port:
+                  name: http

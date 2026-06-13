@@ -17,6 +17,7 @@ from routers import (
     webform_router,
 )
 from middleware import request_logging_middleware
+from metrics import PrometheusMiddleware
 from exceptions import (
     http_exception_handler,
     validation_exception_handler,
@@ -68,6 +69,10 @@ app.include_router(tickets_router, prefix="/tickets", tags=["tickets"])
 app.include_router(users_router, prefix="/users", tags=["users"])
 app.include_router(webform_router)  # T034: POST /api/webform (path is router-owned)
 
+# T030: RED-metrics middleware (pure ASGI; outermost so it sees every request,
+# including ones short-circuited by later middleware). Added before the logging
+# middleware so it wraps it — Starlette applies add_middleware in reverse order.
+app.add_middleware(PrometheusMiddleware)
 app.add_middleware(BaseHTTPMiddleware, dispatch=request_logging_middleware)
 app.add_exception_handler(HTTPException, http_exception_handler)
 app.add_exception_handler(RequestValidationError, validation_exception_handler)

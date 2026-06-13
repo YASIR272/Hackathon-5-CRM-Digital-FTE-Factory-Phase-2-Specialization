@@ -1,0 +1,68 @@
+# T025 — Tempo helm values for `crm-phase3` staging.
+#
+# Chart: grafana/tempo (single-binary deployment for staging scale).
+# Helm release name MUST be literally `tempo` so the OTLP collector URL
+# below resolves and the Grafana datasource link from T024 lands.
+#
+# References:
+#   - https://github.com/grafana/helm-charts/tree/main/charts/tempo
+#   - Phase 3 spec FR-027 (single correlation_id linkable across signals)
+#   - SC-019 (correlation_id traceable in ≤30s)
+
+# Single-binary mode — distributor, ingester, querier, compactor in one
+# process. Microservices mode arrives in Phase 4 with multi-region.
+fullnameOverride: tempo
+
+tempo:
+  retention: 168h            # 7 days. Tempo blocks are larger than Loki
+                             # streams; 14d would push past the staging PVC.
+                             # Covers the 24h chaos run + 6d post-mortem.
+
+  storage:
+    trace:
+      backend: local
+      local:
+        path: /var/tempo/traces
+      wal:
+        path: /var/tempo/wal
+
+  receivers:
+    # The only enabled receiver for M1. Jaeger/Zipkin can be added later
+    # behind a feature flag if a vendor SDK demands them.
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+  metricsGenerator:
+    enabled: true            # Service-graph + span metrics → Prometheus.
+    remoteWriteUrl: http://prometheus-kube-prometheus-prometheus.monitoring.svc.cluster.local:9090/api/v1/write
+
+  global_overrides:
+    metrics_generator_processors:
+      - service-graphs
+      - span-metrics
+
+# Persistence — single PVC sized for the 7-day retention budget.
+persistence:
+  enabled: true
+  size: 30Gi
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: 1000m
+    memory: 2Gi
+
+serviceMonitor:
+  enabled: true
+  labels:
+    release: prometheus      # Picked up by the T022 Prometheus CR selector.
+
+# Disable bundled minio test stack — local FS is good enough for M1.
+minio:
+  enabled: false

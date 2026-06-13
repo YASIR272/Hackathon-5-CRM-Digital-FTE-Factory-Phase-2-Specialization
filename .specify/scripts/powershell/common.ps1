@@ -15,46 +15,49 @@ function Get-RepoRoot {
     return (Resolve-Path (Join-Path $PSScriptRoot "../../..")).Path
 }
 
+function Get-LatestFeatureFromSpecs {
+    $repoRoot = Get-RepoRoot
+    $specsDir = Join-Path $repoRoot "specs"
+
+    if (-not (Test-Path $specsDir)) { return $null }
+
+    # Pick the feature dir with the highest numeric prefix; break ties by
+    # most-recently-modified so duplicate prefixes (e.g. two 001-* dirs)
+    # resolve to the active one.
+    $candidate = Get-ChildItem -Path $specsDir -Directory |
+        Where-Object { $_.Name -match '^(\d{3})-' } |
+        Sort-Object @{Expression = { [int]($_.Name -replace '^(\d{3}).*','$1') }; Descending = $true},
+                    @{Expression = 'LastWriteTime'; Descending = $true} |
+        Select-Object -First 1
+
+    if ($candidate) { return $candidate.Name }
+    return $null
+}
+
 function Get-CurrentBranch {
-    # First check if SPECIFY_FEATURE environment variable is set
+    # 1. Explicit override always wins
     if ($env:SPECIFY_FEATURE) {
         return $env:SPECIFY_FEATURE
     }
-    
-    # Then check git if available
+
+    # 2. Use git branch only if it follows the feature-branch convention
     try {
-        $result = git rev-parse --abbrev-ref HEAD 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            return $result
+        $gitBranch = git rev-parse --abbrev-ref HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $gitBranch -match '^\d{3}-') {
+            return $gitBranch
         }
     } catch {
         # Git command failed
     }
-    
-    # For non-git repos, try to find the latest feature directory
-    $repoRoot = Get-RepoRoot
-    $specsDir = Join-Path $repoRoot "specs"
-    
-    if (Test-Path $specsDir) {
-        $latestFeature = ""
-        $highest = 0
-        
-        Get-ChildItem -Path $specsDir -Directory | ForEach-Object {
-            if ($_.Name -match '^(\d{3})-') {
-                $num = [int]$matches[1]
-                if ($num -gt $highest) {
-                    $highest = $num
-                    $latestFeature = $_.Name
-                }
-            }
-        }
-        
-        if ($latestFeature) {
-            return $latestFeature
-        }
+
+    # 3. Fall back to the latest specs/NNN-<name> directory (works for git
+    #    repos checked out on main/master and for non-git repos alike)
+    $latestFeature = Get-LatestFeatureFromSpecs
+    if ($latestFeature) {
+        return $latestFeature
     }
-    
-    # Final fallback
+
+    # 4. Final fallback
     return "main"
 }
 
@@ -72,19 +75,19 @@ function Test-FeatureBranch {
         [string]$Branch,
         [bool]$HasGit = $true
     )
-    
-    # For non-git repos, we can't enforce branch naming but still provide output
-    if (-not $HasGit) {
-        Write-Warning "[specify] Warning: Git repository not detected; skipped branch validation"
+
+    # A resolved feature name (NNN-...) is always valid. Get-CurrentBranch
+    # resolves these from SPECIFY_FEATURE, the git branch, or the latest
+    # specs/ directory.
+    if ($Branch -match '^\d{3}-') {
         return $true
     }
-    
-    if ($Branch -notmatch '^[0-9]{3}-') {
-        Write-Output "ERROR: Not on a feature branch. Current branch: $Branch"
-        Write-Output "Feature branches should be named like: 001-feature-name"
-        return $false
-    }
-    return $true
+
+    # No feature could be resolved. Surface a clear, actionable message.
+    Write-Output "ERROR: Could not resolve a feature. Current value: $Branch"
+    Write-Output "Either checkout a feature branch (e.g. 001-feature-name),"
+    Write-Output "set `$env:SPECIFY_FEATURE = '001-feature-name', or run /sp.specify."
+    return $false
 }
 
 function Get-FeatureDir {

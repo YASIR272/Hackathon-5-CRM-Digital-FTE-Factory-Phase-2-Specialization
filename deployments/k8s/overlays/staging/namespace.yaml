@@ -1,0 +1,15 @@
+# T017 — Staging application namespace.
+#
+# Created in the overlay (not the base) because the namespace value
+# `crm-staging` is environment-specific. The corresponding prod overlay
+# will create `crm-prod` the same way.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: crm-staging
+  labels:
+    app.kubernetes.io/part-of: crm-phase3
+    app.kubernetes.io/environment: staging
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

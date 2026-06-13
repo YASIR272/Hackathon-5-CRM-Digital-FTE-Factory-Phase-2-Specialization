@@ -1,0 +1,67 @@
+# T017 — Staging overlay.
+#
+# Pins environment-specific values that must NOT live in the base:
+#   - namespace: crm-staging
+#   - image tags (pinned to the staging channel)
+#   - staging-specific labels (environment, tier)
+#
+# Render with:
+#   kubectl kustomize deployments/k8s/overlays/staging
+#
+# Cluster-scoped resources from the base (Namespace, ClusterSecretStore)
+# are NOT remapped by the `namespace:` directive — only namespaced
+# resources (ServiceAccount, ExternalSecret) are projected into
+# crm-staging.
+#
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - namespace.yaml
+  - migrate-job.yaml          # Day-0: bootstrap an empty DB (schema + migrations)
+
+namespace: crm-staging
+
+commonLabels:
+  app.kubernetes.io/environment: staging
+  tier: staging
+
+# SQL + runner for the migrate Job. Kustomize's load restrictor forbids reading
+# files above this overlay dir, so the SQL is VENDORED under ./sql/ (copied from
+# database/). These are forward-only, frozen artifacts (each migration has a
+# CI-tested down.sql; schema.sql is the frozen Phase-2 baseline), so drift risk is
+# low — and `scripts/check-staging-sql-drift.sh` fails CI if ./sql/ falls out of
+# sync with database/. This keeps the overlay renderable with vanilla `kubectl`.
+configMapGenerator:
+  - name: crm-migrations
+    files:
+      - sql/run-migrations.sh
+      - sql/schema.sql
+      - sql/002_processed_messages.up.sql
+      - sql/003_gmail_checkpoints.up.sql
+      - sql/004_secret_rotation_log.up.sql
+      - sql/005_pii_access_log.up.sql
+      - sql/006_customer_identity_resolution.up.sql
+      - sql/007_customers_pii_encryption.up.sql
+
+# The Job references the stable name `crm-migrations`; disable the hash suffix so
+# the reference stays simple. (Re-running the Job re-reads current SQL anyway.)
+generatorOptions:
+  disableNameSuffixHash: true
+
+# Dummy image tags for staging. Real tags are injected by the CI/CD
+# pipeline via `kustomize edit set image ...` before apply. These
+# placeholders exist so that `kubectl kustomize` renders deterministically
+# during local validation.
+images:
+  - name: crm-phase3/api
+    newTag: staging-latest
+  - name: crm-phase3/agents
+    newTag: staging-latest
+  - name: crm-phase3/kafka-consumer
+    newTag: staging-latest
+  - name: crm-phase3/gmail-integration
+    newTag: staging-latest
+  - name: crm-phase3/whatsapp-integration
+    newTag: staging-latest

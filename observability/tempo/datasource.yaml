@@ -1,0 +1,39 @@
+# T025 — Grafana datasource for Tempo.
+#
+# Provisioned alongside Prometheus (T022) and Loki (T024) so the four
+# T023 dashboards can deep-link any panel that carries `correlation_id`
+# into the matching trace.
+#
+# Apply via the kube-prometheus-stack `additionalDataSources` mechanism
+# OR ConfigMap-mount with `grafana_datasource=1` for the sidecar.
+
+apiVersion: 1
+
+datasources:
+  - name: Tempo
+    type: tempo
+    uid: tempo                                # Matches T024 datasource.yaml derivedFields.datasourceUid.
+    access: proxy
+    url: http://tempo.monitoring.svc.cluster.local:3100
+    isDefault: false
+    version: 1
+    editable: false
+    jsonData:
+      tracesToLogsV2:
+        # Open the matching Loki streams from a Tempo span.
+        datasourceUid: loki
+        spanStartTimeShift: '-5m'
+        spanEndTimeShift: '5m'
+        filterByTraceID: false
+        filterBySpanID: false
+        tags: [{ key: 'correlation_id' }]
+      tracesToMetrics:
+        datasourceUid: prometheus
+        spanStartTimeShift: '-1m'
+        spanEndTimeShift: '1m'
+      serviceMap:
+        datasourceUid: prometheus
+      nodeGraph:
+        enabled: true
+      lokiSearch:
+        datasourceUid: loki

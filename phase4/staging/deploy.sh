@@ -10,6 +10,7 @@
 # Usage:
 #   ./deploy.sh                  # full deploy with confirmation
 #   ./deploy.sh --dry-run        # render + diff only, no apply
+#   ./deploy.sh --verify-only    # skip render/apply; run health+verify pass only
 #   ./deploy.sh --yes            # skip the apply confirmation prompt
 #   ./deploy.sh --image-tag <t>  # pin image tag before apply (CI path)
 #
@@ -35,13 +36,14 @@ SERVICES=(api agents kafka-consumer gmail-integration whatsapp-integration web-f
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 
 # ---- Args -------------------------------------------------------------------
-DRY_RUN=0; ASSUME_YES=0; IMAGE_TAG=""
+DRY_RUN=0; ASSUME_YES=0; IMAGE_TAG=""; VERIFY_ONLY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --dry-run)   DRY_RUN=1; shift ;;
-    --yes|-y)    ASSUME_YES=1; shift ;;
-    --image-tag) IMAGE_TAG="${2:-}"; shift 2 ;;
-    -h|--help)   grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --dry-run)     DRY_RUN=1; shift ;;
+    --verify-only) VERIFY_ONLY=1; shift ;;
+    --yes|-y)      ASSUME_YES=1; shift ;;
+    --image-tag)   IMAGE_TAG="${2:-}"; shift 2 ;;
+    -h|--help)     grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
   esac
 done
@@ -50,6 +52,40 @@ log()  { echo -e "${BLUE}▶${NC} $*"; }
 ok()   { echo -e "${GREEN}✅ $*${NC}"; }
 warn() { echo -e "${YELLOW}⚠️  $*${NC}"; }
 die()  { echo -e "${RED}❌ $*${NC}" >&2; exit "${2:-1}"; }
+
+# run_verify — post-deploy health pass. Sets VERIFY_FAIL (0 ok / 1 unhealthy).
+# Reusable by both the full deploy path and --verify-only. The port-forward is
+# cleaned up via trap so an early `set -e` exit never leaks a tunnel process.
+run_verify() {
+  VERIFY_FAIL=0
+
+  # a. Pods ready
+  local not_ready
+  not_ready="$(kubectl -n "$NAMESPACE" get pods --no-headers 2>/dev/null \
+    | grep -v 'Running\|Completed' || true)"
+  if [[ -n "$not_ready" ]]; then
+    warn "pods not Ready:"; echo "$not_ready"; VERIFY_FAIL=1
+  else
+    ok "all pods Running/Completed"
+  fi
+
+  # b. API health probes (best-effort via port-forward)
+  if kubectl -n "$NAMESPACE" get deploy api >/dev/null 2>&1; then
+    log "probing API /readyz"
+    local pf_pid=""
+    kubectl -n "$NAMESPACE" port-forward deploy/api 18080:8000 >/dev/null 2>&1 &
+    pf_pid=$!
+    trap '[[ -n "'"$pf_pid"'" ]] && kill '"$pf_pid"' 2>/dev/null || true' RETURN
+    sleep 3
+    if curl -fsS "http://127.0.0.1:18080/readyz" >/dev/null 2>&1; then
+      ok "/readyz → 200"
+    else
+      warn "/readyz not reachable (check API + DB wiring)"; VERIFY_FAIL=1
+    fi
+    kill "$pf_pid" 2>/dev/null || true
+    trap - RETURN
+  fi
+}
 
 echo "=========================================="
 echo "Phase 4 — Staging Deploy (ns: $NAMESPACE)"
@@ -66,12 +102,32 @@ if ! kubectl cluster-info >/dev/null 2>&1; then
     OFFLINE=1
     warn "no reachable cluster — running OFFLINE dry-run (render only, no live diff)"
   else
+    # Common local cause: Kind node container is up but the host port-proxy
+    # broke after a Docker restart. Fix: kind export kubeconfig --name <cluster>.
+    echo -e "${YELLOW}  hint: if this is local Kind after a Docker restart, the API port-proxy may be stale —${NC}" >&2
+    echo -e "${YELLOW}        run: kind export kubeconfig --name crm-phase3   (or recreate the cluster)${NC}" >&2
     die "no reachable cluster (is kubeconfig set?)" 1
   fi
 fi
 kubectl kustomize "$OVERLAY_DIR" >/dev/null 2>&1 || die "overlay does not render — fix kustomization first" 2
 [[ "$OFFLINE" -eq 1 ]] && ok "kubectl present, overlay renders (cluster offline)" \
                        || ok "kubectl present, cluster reachable, overlay renders"
+
+# ---- 1b. Verify-only short-circuit -----------------------------------------
+# Re-run the health pass against what is already deployed, without rendering or
+# applying. Useful after a cluster restart to confirm services recovered.
+if [[ "$VERIFY_ONLY" -eq 1 ]]; then
+  log "Verify-only mode — health pass against ns/$NAMESPACE (no apply)"
+  run_verify
+  echo "------------------------------------------"
+  if [[ "$VERIFY_FAIL" -eq 0 ]]; then
+    ok "VERIFY-ONLY HEALTHY — services in ns/$NAMESPACE look good"
+    exit 0
+  else
+    warn "VERIFY-ONLY UNHEALTHY — investigate, or run ./rollback.sh"
+    exit 4
+  fi
+fi
 
 # ---- 2. Pin image tag (CI path) --------------------------------------------
 if [[ -n "$IMAGE_TAG" ]]; then
@@ -95,11 +151,16 @@ if [[ "$OFFLINE" -eq 1 ]]; then
   echo "$RENDER" | grep -E '^kind:' | sort | uniq -c | sed 's/^/   /'
 else
   log "Diff against live cluster"
-  if kubectl diff -k "$OVERLAY_DIR" 2>/dev/null; then
-    warn "no diff — cluster already matches overlay (nothing to apply)"
-  else
-    echo "   (diff shown above)"
-  fi
+  # kubectl diff exit codes: 0 = no diff, 1 = diff present, >1 = real error.
+  # `set -e` is temporarily relaxed so we can branch on the code instead of aborting.
+  set +e
+  kubectl diff -k "$OVERLAY_DIR"; DIFF_RC=$?
+  set -e
+  case "$DIFF_RC" in
+    0) warn "no diff — cluster already matches overlay (nothing to apply)" ;;
+    1) echo "   (diff shown above)" ;;
+    *) warn "kubectl diff errored (rc=$DIFF_RC) — proceeding to apply, which will surface the real error" ;;
+  esac
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -142,29 +203,7 @@ done
 
 # ---- 7. Verify --------------------------------------------------------------
 log "Post-deploy verification"
-VERIFY_FAIL=0
-
-# 7a. Pods ready
-NOT_READY="$(kubectl -n "$NAMESPACE" get pods --no-headers 2>/dev/null \
-  | grep -v 'Running\|Completed' || true)"
-if [[ -n "$NOT_READY" ]]; then
-  warn "pods not Ready:"; echo "$NOT_READY"; VERIFY_FAIL=1
-else
-  ok "all pods Running/Completed"
-fi
-
-# 7b. API health probes (best-effort via port-forward)
-if kubectl -n "$NAMESPACE" get deploy api >/dev/null 2>&1; then
-  log "probing API /readyz"
-  kubectl -n "$NAMESPACE" port-forward deploy/api 18080:8000 >/dev/null 2>&1 &
-  PF_PID=$!; sleep 3
-  if curl -fsS "http://127.0.0.1:18080/readyz" >/dev/null 2>&1; then
-    ok "/readyz → 200"
-  else
-    warn "/readyz not reachable (check API + DB wiring)"; VERIFY_FAIL=1
-  fi
-  kill "$PF_PID" 2>/dev/null || true
-fi
+run_verify
 
 # ---- 8. Summary -------------------------------------------------------------
 echo "------------------------------------------"

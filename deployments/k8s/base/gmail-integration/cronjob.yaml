@@ -1,0 +1,80 @@
+# T047 — Gmail watch() renewer CronJob.
+#
+# Runs `python -m services.gmail_integration.watch_renewer` every six
+# days. Schedule `17 4 */6 * *` fires at 04:17 UTC on the 1st, 7th,
+# 13th, 19th, 25th, and 31st — i.e. every six days within each month
+# (with a slightly tighter cadence at month boundaries, which is the
+# safe direction). The off-zero minute (17) keeps the renewer off the
+# globally-popular `:00` minute mark.
+#
+# The Gmail watch() registration expires after 7 days. Renewing on a
+# 6-day cadence leaves one full day of headroom for a single missed
+# run (e.g. cluster maintenance) before the inbound channel silently
+# breaks. `concurrencyPolicy: Forbid` ensures a long-running renewer
+# never stacks on top of itself if the API call hangs.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: gmail-watch-renewer
+  labels:
+    app.kubernetes.io/name: gmail-integration
+    app.kubernetes.io/component: watch-renewer
+    app.kubernetes.io/part-of: crm-phase3
+spec:
+  schedule: "17 4 */6 * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  startingDeadlineSeconds: 600
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: gmail-integration
+            app.kubernetes.io/component: watch-renewer
+            app.kubernetes.io/part-of: crm-phase3
+        spec:
+          serviceAccountName: gmail-integration
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10002
+            runAsGroup: 10002
+            fsGroup: 10002
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: renewer
+              image: gmail-integration:latest
+              imagePullPolicy: IfNotPresent
+              command:
+                - python
+                - -m
+                - services.gmail_integration.watch_renewer
+              envFrom:
+                - configMapRef:
+                    name: gmail-integration-config
+                - secretRef:
+                    name: gmail-integration-secrets
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 96Mi
+                limits:
+                  cpu: 250m
+                  memory: 256Mi
+          volumes:
+            - name: tmp
+              emptyDir: {}

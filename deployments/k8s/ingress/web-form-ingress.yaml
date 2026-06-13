@@ -1,0 +1,63 @@
+# Ingress for the web-form Service in crm-staging.
+#
+# $STAGING_DOMAIN is substituted at apply time with `envsubst`:
+#   export STAGING_DOMAIN=app.staging.example.com
+#   envsubst < deployments/k8s/ingress/web-form-ingress.yaml | kubectl apply -f -
+#
+# Routes the public /support path (and the /api/submit proxy that the
+# Next.js App Router serves alongside it) to the web-form Service.
+# The FastAPI /api/webform endpoint stays internal — it is reached only
+# via the in-cluster BACKEND_API_URL set on the web-form Deployment, so
+# the public ingress does NOT expose /api/webform directly.
+#
+# Start with the staging ClusterIssuer; promote to letsencrypt-prod only
+# after an end-to-end issuance with the staging issuer has been verified.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web-form
+  namespace: crm-staging
+  labels:
+    app.kubernetes.io/name: web-form
+    app.kubernetes.io/part-of: crm-phase3
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-staging
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTP"
+    # Mirrors the per-IP rate limit the FastAPI router enforces (T034:
+    # 20/IP/hr). nginx units are rps; the ingress floor is intentionally
+    # loose so the canonical limit lives at the application layer where
+    # the structured 429 + Retry-After + correlation_id are emitted.
+    nginx.ingress.kubernetes.io/limit-rps: "10"
+    nginx.ingress.kubernetes.io/limit-connections: "20"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - ${STAGING_DOMAIN}
+      secretName: web-form-staging-tls
+  rules:
+    - host: ${STAGING_DOMAIN}
+      http:
+        paths:
+          - path: /support
+            pathType: Prefix
+            backend:
+              service:
+                name: web-form
+                port:
+                  name: http
+          - path: /api/submit
+            pathType: Prefix
+            backend:
+              service:
+                name: web-form
+                port:
+                  name: http
+          - path: /_next
+            pathType: Prefix
+            backend:
+              service:
+                name: web-form
+                port:
+                  name: http

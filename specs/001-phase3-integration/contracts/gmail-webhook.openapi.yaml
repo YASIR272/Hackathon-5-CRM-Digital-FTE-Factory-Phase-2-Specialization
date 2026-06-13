@@ -1,0 +1,289 @@
+openapi: 3.1.0
+info:
+  title: CRM Digital FTE Factory — Gmail Pub/Sub push contract
+  version: "1.0.0"
+  description: |
+    Push-delivery contract for Gmail mailbox change notifications
+    (Sub-phase 4 / US1). Mirrors the Pydantic v2 `PubSubEnvelope`,
+    `PubSubMessage`, and `GmailNotification` models defined in
+    `services/gmail-integration/src/pubsub_handler.py` (T046).
+
+    Authoritative wire contract for both the production endpoint and
+    the contract test in T050.
+
+    The endpoint sits behind a Google-issued OIDC bearer token —
+    Pub/Sub mints the JWT, signs it with Google's keys, and the
+    handler verifies signature + issuer + audience + service-account
+    email + `email_verified` before any business logic runs.
+
+    Two response codes are documented and meaningful:
+      * 200 — request accepted (and either dispatched, or "discarded"
+        when the body decoded to a permanent format error; we ack so
+        Pub/Sub does not loop forever).
+      * 403 — OIDC verification failed; the canonical
+        `event="gmail.pubsub.security_violation"` log line fires and
+        Pub/Sub will retry until it stops or alerting catches up.
+
+    Operator-gated: the live endpoint requires the GCP project's
+    Pub/Sub subscription to be configured with this service URL as
+    its push target and the runtime env vars
+    `PUBSUB_AUDIENCE` + `PUBSUB_PUSH_SERVICE_ACCOUNT` to be set.
+  contact:
+    name: CRM Digital FTE Factory
+    url: https://example.invalid/crm
+  license:
+    name: Internal
+servers:
+  - url: https://gmail.crm.example.invalid
+    description: Production push target (Pub/Sub-only ingress)
+  - url: http://localhost:8081
+    description: Local dev (use `pubsub-emulator` for fakes)
+tags:
+  - name: gmail
+    description: Gmail channel ingestion (US1)
+  - name: pubsub
+    description: Google Pub/Sub push delivery
+paths:
+  /pubsub/push:
+    post:
+      tags: [gmail, pubsub]
+      operationId: handlePubSubPush
+      summary: Receive a Gmail change notification from Google Pub/Sub
+      description: |
+        Push endpoint Pub/Sub calls when Gmail publishes a mailbox
+        change. Order of operations is **verify-before-decode**: a
+        forged request is rejected before the JSON parser ever sees
+        the body.
+
+        Verification steps (any failure → 403 + security-event log):
+          1. `Authorization` header present and well-formed
+             (`Bearer <jwt>`).
+          2. JWT signature valid against Google's published certs.
+          3. `iss` is one of `accounts.google.com` /
+             `https://accounts.google.com`.
+          4. `aud` equals the configured `PUBSUB_AUDIENCE`.
+          5. `email` equals the configured `PUBSUB_PUSH_SERVICE_ACCOUNT`.
+          6. `email_verified` is `true`.
+
+        After verification:
+          * Body is decoded as a Pub/Sub envelope (this schema).
+          * The `message.data` field is base64-decoded and parsed as
+            a `GmailNotification` (see component schema).
+          * Malformed payloads are **acked** with `200 status=discarded`
+            so Pub/Sub doesn't loop forever on a permanent decode bug.
+            Malformed is *not* a security event.
+      parameters:
+        - $ref: '#/components/parameters/AuthorizationHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PubSubEnvelope'
+            examples:
+              valid_envelope:
+                summary: Valid Gmail push notification
+                description: |
+                  `data` decodes (base64) to:
+                  `{"emailAddress":"support@crm.test","historyId":12345}`
+                value:
+                  message:
+                    data: "eyJlbWFpbEFkZHJlc3MiOiJzdXBwb3J0QGNybS50ZXN0IiwiaGlzdG9yeUlkIjoxMjM0NX0="
+                    messageId: "9876543210"
+                    publishTime: "2026-04-28T12:34:56.789Z"
+                    attributes:
+                      gmail_history_id: "12345"
+                  subscription: "projects/crm-prod/subscriptions/gmail-push-sub"
+              malformed_data:
+                summary: Envelope ok but `data` decodes to invalid JSON
+                description: |
+                  Server-side: ack with 200 `status=discarded` so
+                  Pub/Sub stops redelivering. NOT a security event.
+                value:
+                  message:
+                    data: "bm90LWpzb24="
+                    messageId: "111"
+                  subscription: "projects/crm-prod/subscriptions/gmail-push-sub"
+              missing_required_field:
+                summary: Schema-invalid — `subscription` missing
+                description: |
+                  Pydantic rejects this with 422 (FastAPI default for
+                  body validation errors). Used by the contract test
+                  to confirm the schema is enforced.
+                value:
+                  message:
+                    data: "eyJ4Ijp9"
+                    messageId: "222"
+      responses:
+        '200':
+          description: |
+            Notification accepted. Body indicates whether the message
+            was dispatched to the history-fetcher or discarded as
+            permanently malformed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PushAck'
+              examples:
+                dispatched:
+                  value:
+                    status: "dispatched"
+                    history_id: 12345
+                    mailbox: "support@crm.test"
+                discarded:
+                  value:
+                    status: "discarded"
+                    reason: "data_not_json"
+        '401':
+          description: |
+            `Authorization` header missing or not `Bearer <jwt>`.
+            Returned alongside the canonical security-event log line
+            with `reason="missing_bearer_token"`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: |
+            OIDC verification failed (signature / issuer / audience /
+            email / email_verified). The canonical security-event log
+            line fires with `reason="oidc_verification_failed"`.
+            Pub/Sub treats 403 as fatal-for-this-delivery.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: |
+            Envelope schema validation failed (FastAPI default). Used
+            by the contract test to assert that schema-invalid bodies
+            are rejected before any business logic runs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  parameters:
+    AuthorizationHeader:
+      name: Authorization
+      in: header
+      required: true
+      description: |
+        Google-signed OIDC bearer token. Format `Bearer <jwt>`. The
+        JWT's `aud` MUST equal `PUBSUB_AUDIENCE` and its `email` MUST
+        equal `PUBSUB_PUSH_SERVICE_ACCOUNT`.
+      schema:
+        type: string
+        pattern: '^Bearer .+'
+        examples:
+          - 'Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6...'
+  schemas:
+    PubSubEnvelope:
+      type: object
+      description: |
+        Outer envelope Google Pub/Sub sends to push endpoints. See
+        https://cloud.google.com/pubsub/docs/push.
+      additionalProperties: false
+      required: [message, subscription]
+      properties:
+        message:
+          $ref: '#/components/schemas/PubSubMessage'
+        subscription:
+          type: string
+          description: Fully-qualified subscription name.
+          minLength: 1
+          examples:
+            - "projects/crm-prod/subscriptions/gmail-push-sub"
+    PubSubMessage:
+      type: object
+      description: |
+        Inner `message` block of the push envelope. `data` is the
+        base64-encoded application payload (here, a JSON-encoded
+        `GmailNotification`).
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: string
+          description: Base64-encoded payload (RFC 4648 standard alphabet).
+          minLength: 1
+          contentEncoding: base64
+        messageId:
+          type: string
+          description: |
+            Pub/Sub-assigned message id. Optional in the envelope but
+            populated for every real delivery.
+        publishTime:
+          type: string
+          description: RFC 3339 timestamp Pub/Sub assigned at publish.
+          format: date-time
+        attributes:
+          type: object
+          description: Optional Pub/Sub message attributes.
+          additionalProperties:
+            type: string
+    GmailNotification:
+      type: object
+      description: |
+        Decoded shape of the JSON payload Gmail publishes inside
+        `message.data`. See
+        https://developers.google.com/gmail/api/guides/push.
+        Reproduced here for contract-test fidelity even though the
+        wire shape is base64-encoded inside `PubSubMessage.data`.
+      additionalProperties: false
+      required: [emailAddress, historyId]
+      properties:
+        emailAddress:
+          type: string
+          format: email
+          description: Mailbox the change notification is for.
+          examples:
+            - "support@crm.test"
+        historyId:
+          type: integer
+          format: int64
+          minimum: 1
+          description: |
+            Gmail historyId at the moment the change was published.
+            The handler hands this to the resumable history fetcher
+            (T048) which dedupes against the persisted checkpoint.
+          examples:
+            - 12345
+    PushAck:
+      type: object
+      description: |
+        Successful 200 response body. The handler reports whether the
+        notification was dispatched or discarded so Pub/Sub log
+        retention can later distinguish the two on the wire.
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [dispatched, discarded]
+        history_id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Echo of the dispatched historyId; absent when discarded.
+        mailbox:
+          type: string
+          format: email
+          description: Echo of the dispatched mailbox; absent when discarded.
+        reason:
+          type: string
+          description: |
+            Human-readable reason populated when `status=discarded`
+            (e.g. `data_not_json`, `data_missing_history_id`).
+    Error:
+      type: object
+      description: Standard FastAPI error envelope.
+      additionalProperties: false
+      required: [detail]
+      properties:
+        detail:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: object

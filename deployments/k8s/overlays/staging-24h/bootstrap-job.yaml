@@ -1,0 +1,68 @@
+# T084 — One-shot bootstrap Job for the 24-hour gate namespace.
+#
+# Runs ONCE at T-0 setup, before the gate starts, to guarantee the run begins
+# from a known-clean state:
+#   1. applies every forward migration (002..007) against an EMPTY database
+#   2. creates the full Phase 3 Kafka topic set, including the `.dlq` topics
+#
+# The actual migration SQL and topic list live in the repo (database/migrations/
+# and database/create_kafka_topics.sh); this Job is the staging-24h entrypoint
+# that drives them. Connection details come from the `api-secrets` /
+# `kafka-consumer-secrets` ExternalSecrets already projected into this namespace.
+#
+# Idempotency: topic creation tolerates "already exists"; migrations are the
+# numbered forward scripts. Because the namespace is throwaway, "clean" is the
+# default — the Job is run once and the namespace is deleted after the gate.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: gate-bootstrap
+  labels:
+    app.kubernetes.io/part-of: crm-phase3
+    app.kubernetes.io/component: gate-bootstrap
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: crm-phase3
+        app.kubernetes.io/component: gate-bootstrap
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bootstrap
+          # Pinned by CI via `kustomize edit set image` like every other service.
+          image: crm-phase3/db-bootstrap:staging-24h
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/scripts/bootstrap.sh"]
+          envFrom:
+            - secretRef:
+                name: api-secrets
+            - secretRef:
+                name: kafka-consumer-secrets
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: bootstrap-script
+              mountPath: /scripts
+      volumes:
+        - name: bootstrap-script
+          configMap:
+            name: gate-bootstrap-script
+            defaultMode: 0o555

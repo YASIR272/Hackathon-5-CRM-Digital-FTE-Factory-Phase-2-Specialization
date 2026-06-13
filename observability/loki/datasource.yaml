@@ -1,0 +1,30 @@
+# T024 — Grafana datasource for Loki.
+#
+# Provisioned alongside the existing Prometheus datasource so the four
+# T023 dashboards can correlate `correlation_id` from a metrics panel
+# into the matching log lines.
+#
+# Apply via the kube-prometheus-stack `additionalDataSources` mechanism
+# OR drop into a Grafana ConfigMap with label `grafana_datasource=1`
+# when running the standalone Grafana chart.
+
+apiVersion: 1
+
+datasources:
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://loki.monitoring.svc.cluster.local:3100
+    isDefault: false
+    version: 1
+    editable: false
+    jsonData:
+      maxLines: 1000
+      derivedFields:
+        # Deep-link from a Loki line to a Tempo trace via correlation_id.
+        # Tempo datasource uid `tempo` is provisioned by T025.
+        - datasourceUid: tempo
+          matcherRegex: '"correlation_id"\\s*:\\s*"([0-9a-f-]{36})"'
+          name: trace
+          url: '$${__value.raw}'
+          urlDisplayLabel: 'View trace'

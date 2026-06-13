@@ -1,0 +1,44 @@
+# Helm values for the REAL crm-staging Postgres — the Bitnami `postgresql` chart
+# (release `postgresql`, namespace crm-staging). This is the live DB the API talks
+# to; the StatefulSet under deployments/k8s/postgres-statefulset.yaml is a legacy
+# plain manifest that nothing references.
+#
+# Purpose of THIS file: make the startupProbe permanent. On 2026-06-13 the primary
+# pod crash-looped (18 restarts) because the default liveness window (~90s) killed
+# it mid crash-recovery fsync after an unclean node restart. The startupProbe below
+# gives recovery up to 10 min (failureThreshold 60 × period 10s) before liveness
+# takes over — proven live by patching the running StatefulSet that same day.
+#
+# Apply:
+#   helm upgrade postgresql oci://registry-1.docker.io/bitnamicharts/postgresql \
+#     -n crm-staging --reuse-values -f deployments/helm/postgres-values.yaml
+#
+# `--reuse-values` keeps the existing auth/storage settings; we only add probes.
+primary:
+  # Bitnami exposes per-probe knobs under *Probe.*. customStartupProbe lets us
+  # define the whole probe (the chart has no enabled-by-default startupProbe).
+  customStartupProbe:
+    exec:
+      command:
+        - /bin/sh
+        - -c
+        - exec pg_isready -U "crm_user" -d "dbname=crm_db" -h 127.0.0.1 -p 5432
+    initialDelaySeconds: 15
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 60      # ~10 min of crash-recovery headroom
+    successThreshold: 1
+
+  # Keep liveness/readiness at sane values; once startup passes once they govern.
+  livenessProbe:
+    enabled: true
+    initialDelaySeconds: 30
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6
+  readinessProbe:
+    enabled: true
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 6

@@ -1,0 +1,38 @@
+# Prometheus configuration — Phase 3 minimal bootstrap
+# Scope: local/staging scrape skeleton for Phase 2 services.
+# Full ServiceMonitor-based scraping for Kubernetes is wired up in tasks.md T022.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: phase3-staging
+
+scrape_configs:
+  - job_name: api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['api:8000']
+        labels:
+          service: api
+
+  - job_name: agents
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['agents:8001']
+        labels:
+          service: agents
+
+  - job_name: kafka-consumer
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['kafka-consumer:8002']
+        labels:
+          service: kafka-consumer
+
+  - job_name: dlq-handler
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['dlq-handler:8003']
+        labels:
+          service: dlq-handler

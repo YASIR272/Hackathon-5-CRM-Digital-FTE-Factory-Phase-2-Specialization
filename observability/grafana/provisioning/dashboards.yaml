@@ -1,0 +1,20 @@
+# Grafana dashboard provider — Phase 3 / T023
+#
+# Points Grafana at /var/lib/grafana/dashboards where the ConfigMap-mounted
+# dashboards JSONs are projected by the sidecar (or by a direct volume mount).
+# Keep this minimal for M1; Loki/Tempo providers land with T024/T025.
+
+apiVersion: 1
+
+providers:
+  - name: phase3
+    orgId: 1
+    folder: Phase 3
+    folderUid: phase3
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

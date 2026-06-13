@@ -1,0 +1,159 @@
+# T029 — Staging deploy on merge to main.
+#
+# Trigger chain:
+#   1. CI workflow runs on the PR + on the merge commit.
+#   2. Container-build workflow publishes signed images tagged
+#      `sha-<short>` + `staging-latest` to GHCR.
+#   3. THIS workflow runs on `workflow_run: completed` for
+#      container-build. It uses the same commit SHA so the image and the
+#      manifests apply atomically.
+#
+# Steps:
+#   - Authenticate to AWS via OIDC (no static AWS keys).
+#   - Update kubeconfig for the staging EKS cluster.
+#   - `kustomize edit set image` for every service to pin the immutable
+#     `sha-<short>` tag (the `staging-latest` moving pointer is kept as
+#     a fallback only).
+#   - `kubectl apply -k deployments/k8s/overlays/staging`.
+#   - `kubectl rollout status` per Deployment with a 5-minute timeout.
+#   - Smoke-check `/healthz` via a port-forward.
+#
+# Acceptance for T029:
+#   - A merge to main results in a visible rollout in the staging
+#     namespace.
+#   - `kubectl rollout status deploy/api -n crm-staging` exits 0 within 5
+#     minutes.
+#
+# Required GitHub repo secrets (operator-gated):
+#   - AWS_ROLE_ARN          — IAM role assumable via the GH OIDC provider.
+#   - AWS_REGION            — staging cluster region (e.g., us-east-1).
+#   - EKS_CLUSTER_NAME      — staging EKS cluster name.
+#
+# Concurrency: only one staging deploy at a time; queued runs replace
+# pending runs (cancel-in-progress: true) so the latest commit wins.
+
+name: Deploy (staging)
+
+on:
+  workflow_run:
+    workflows: ["Container build"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Image tag suffix (sha-<short>) — leave blank to use HEAD"
+        required: false
+        type: string
+
+permissions: read-all
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: true
+
+env:
+  ORG: ${{ github.repository_owner }}
+  REGISTRY: ghcr.io
+
+jobs:
+  deploy:
+    name: Deploy to crm-staging
+    runs-on: ubuntu-22.04
+    # Only run if the upstream container-build succeeded (or if we are
+    # invoked manually). `workflow_run` events fire on failure too.
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    permissions:
+      contents: read
+      id-token: write          # AWS OIDC.
+      packages: read           # GHCR pull (read-only).
+    environment:
+      name: staging
+      url: https://${{ vars.STAGING_DOMAIN }}/healthz
+
+    steps:
+      - name: Checkout matching commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Compute short SHA
+        id: sha
+        run: |
+          if [ -n "${{ inputs.sha }}" ]; then
+            echo "short=${{ inputs.sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --name "${{ secrets.EKS_CLUSTER_NAME }}" \
+            --region "${{ secrets.AWS_REGION }}"
+          kubectl config current-context
+
+      - name: Set up kubectl + kustomize
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.30.2
+
+      - name: Pin image tags in staging overlay
+        working-directory: deployments/k8s/overlays/staging
+        env:
+          IMAGE_BASE: ${{ env.REGISTRY }}/${{ env.ORG }}/crm-phase3
+          TAG: sha-${{ steps.sha.outputs.short }}
+        run: |
+          # Overlay's images: list uses bare names matching the base.
+          # Each call rewrites both the registry (newName) and tag (newTag).
+          for svc in api agents kafka-consumer gmail-integration whatsapp-integration; do
+            kubectl kustomize . > /dev/null   # validate before edit
+            kubectl --help >/dev/null
+            kustomize edit set image "crm-phase3/${svc}=${IMAGE_BASE}-${svc}:${TAG}" || \
+              echo "skip ${svc} (Dockerfile not yet shipped)"
+          done
+          # Show the final kustomization for the deploy-log audit trail.
+          cat kustomization.yaml
+
+      - name: Render and apply
+        run: |
+          kubectl kustomize deployments/k8s/overlays/staging | tee /tmp/render.yaml >/dev/null
+          echo "Rendered $(grep -c '^kind:' /tmp/render.yaml) resources."
+          kubectl apply -f /tmp/render.yaml
+
+      - name: Wait for rollouts
+        run: |
+          NS=crm-staging
+          DEPLOYMENTS=$(kubectl -n "$NS" get deploy -o name)
+          echo "Waiting on: $DEPLOYMENTS"
+          for d in $DEPLOYMENTS; do
+            kubectl -n "$NS" rollout status "$d" --timeout=5m
+          done
+
+      - name: Smoke-check api /healthz
+        run: |
+          kubectl -n crm-staging port-forward svc/api 8080:http &
+          PF_PID=$!
+          sleep 5
+          curl --fail --silent --show-error http://localhost:8080/healthz
+          kill $PF_PID || true
+
+      - name: Annotate the GitHub deploy summary
+        run: |
+          {
+            echo "### Staging deploy"
+            echo
+            echo "- **Commit**: \`${{ steps.sha.outputs.short }}\`"
+            echo "- **Image tag**: \`sha-${{ steps.sha.outputs.short }}\`"
+            echo "- **Cluster**: \`${{ secrets.EKS_CLUSTER_NAME }}\`"
+            echo "- **Namespace**: \`crm-staging\`"
+          } >> "$GITHUB_STEP_SUMMARY"

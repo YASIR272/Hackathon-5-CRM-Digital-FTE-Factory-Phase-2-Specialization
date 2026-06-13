@@ -1,0 +1,59 @@
+# Helm values for the `kube-prometheus-stack` chart (staging install).
+#
+# Chart: prometheus-community/kube-prometheus-stack
+# Target namespace: monitoring
+# Release name: prometheus   (MUST match the `release: prometheus` label
+# that every ServiceMonitor under servicemonitors/ carries — that label
+# is how the Prometheus CR's `serviceMonitorSelector` picks them up.)
+#
+# M1 scope (T022): scrape all Phase 2 services; no alerts, no external
+# remote_write, no long-term storage. Alertmanager rules live in a later
+# batch. Keep this file minimal so diffs during tuning are legible.
+
+fullnameOverride: prometheus
+
+# Disable sub-components we don't need at M1 to keep the cluster light.
+alertmanager:
+  enabled: false
+
+grafana:
+  enabled: false        # Grafana is deployed separately under observability/grafana/ (T023)
+
+# The Prometheus Operator itself.
+prometheusOperator:
+  enabled: true
+  admissionWebhooks:
+    patch:
+      enabled: true
+
+# The Prometheus CR that the operator spins up.
+prometheus:
+  prometheusSpec:
+    # Discover EVERY ServiceMonitor carrying the `release: prometheus`
+    # label, from any namespace. Matches the label stamped on every file
+    # under observability/prometheus/servicemonitors/.
+    serviceMonitorSelector:
+      matchLabels:
+        release: prometheus
+    serviceMonitorNamespaceSelector: {}   # all namespaces
+    # Same treatment for PodMonitor / Probe CRs we may add later.
+    podMonitorSelector:
+      matchLabels:
+        release: prometheus
+    podMonitorNamespaceSelector: {}
+    probeSelector:
+      matchLabels:
+        release: prometheus
+    probeNamespaceSelector: {}
+    # Retention + resources kept small for staging.
+    retention: 15d
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: 1000m
+        memory: 2Gi
+    # No remote_write at M1 — local TSDB only.
+    externalLabels:
+      cluster: crm-phase3-staging

@@ -1,8 +1,13 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
+  # Prometheus runs in the `observability` namespace (see
+  # monitoring-namespace.yaml); the application workloads run in the app
+  # namespace (crm-staging locally, crm-prod in prod). Targets therefore use
+  # fully-qualified <svc>.<ns>.svc.cluster.local names so the scrape works
+  # cross-namespace regardless of where Prometheus itself is scheduled.
   name: prometheus-config
-  namespace: crm-digital
+  namespace: observability
   labels:
     app: prometheus
 data:
@@ -12,14 +17,36 @@ data:
       evaluation_interval: 15s
 
     scrape_configs:
+      # --- API: exposes RED metrics at /metrics (T030, services/api/metrics.py).
+      # Service `api` listens on 8000 (kubectl get svc -n crm-staging api).
       - job_name: "api"
+        metrics_path: /metrics
         static_configs:
-          - targets: ["api-service:8000"]
+          - targets: ["api.crm-staging.svc.cluster.local:8000"]
+            labels:
+              service: "api"
 
-      - job_name: "agents"
+      # --- Prometheus self-scrape (liveness of the scraper itself).
+      - job_name: "prometheus"
         static_configs:
-          - targets: ["agents-service:8001"]
+          - targets: ["localhost:9090"]
 
-      - job_name: "kafka-consumer"
+      # --- Postgres: requires the postgres_exporter sidecar on the
+      # statefulset (exposes :9187). Not deployed on the single-node local
+      # Kind cluster — this job will show DOWN until the exporter ships in
+      # staging. Kept here so the staging config is complete and honest.
+      - job_name: "postgresql"
         static_configs:
-          - targets: ["kafka-consumer-service:9090"]
+          - targets: ["postgresql.crm-staging.svc.cluster.local:9187"]
+            labels:
+              service: "postgresql"
+
+      # --- Redis: requires the redis_exporter sidecar (exposes :9121).
+      # The Bitnami redis chart ships one when `metrics.enabled=true`; it is
+      # OFF in the local install (auth disabled, metrics disabled). DOWN until
+      # enabled in staging.
+      - job_name: "redis"
+        static_configs:
+          - targets: ["redis-master.crm-staging.svc.cluster.local:9121"]
+            labels:
+              service: "redis"

@@ -1,0 +1,34 @@
+# Phase 3 / T023 — Grafana dashboards packaged as a ConfigMap.
+#
+# This ConfigMap carries the 4 dashboard JSONs and is picked up by the
+# kube-prometheus-stack Grafana sidecar via the `grafana_dashboard: "1"` label
+# (matching the default `sidecar.dashboards.label` in values-staging.yaml when
+# Grafana is re-enabled for M2). For M1, apply this manifest and mount the
+# ConfigMap into Grafana at /var/lib/grafana/dashboards; the dashboards.yaml
+# provider in this directory will load them.
+#
+# NOTE: The JSON blobs are injected at apply-time — keep this manifest in sync
+# with the files under observability/grafana/dashboards/. A small wrapper
+# script (out of scope at M1) can regenerate the data: block from the
+# on-disk JSON files; for now the files themselves are the source of truth.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards-phase3
+  namespace: crm-staging
+  labels:
+    app.kubernetes.io/part-of: crm-phase3
+    grafana_dashboard: "1"
+data:
+  # Populate at apply-time from observability/grafana/dashboards/*.json.
+  # Keys must match filenames for Grafana's file provider to pick them up.
+  # Example (stubs intentionally empty; replace with file contents at apply
+  # time via kubectl create configmap ... --from-file=observability/grafana/dashboards):
+  api-slo.json: |
+    {}
+  kafka-consumer-lag.json: |
+    {}
+  agent-cost.json: |
+    {}
+  channel-health.json: |
+    {}

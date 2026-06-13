@@ -1,0 +1,22 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Preserve repository structure for path resolution
+# API expects to be at /app/services/api/ so it can import from services/_shared/
+RUN mkdir -p /app/services/api /app/services/_shared
+
+# Copy shared library first
+COPY ../../_shared /app/services/_shared
+
+# Copy API service
+COPY requirements-local.txt /app/services/api/requirements.txt
+COPY . /app/services/api/
+
+WORKDIR /app/services/api
+
+RUN pip install --no-cache-dir -r requirements.txt
+
+EXPOSE 8000
+
+CMD ["python", "run.py"]

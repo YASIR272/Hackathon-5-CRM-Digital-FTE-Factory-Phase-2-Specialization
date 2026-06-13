@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-form
+  labels:
+    app.kubernetes.io/name: web-form
+    app.kubernetes.io/part-of: crm-phase3
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: web-form
+      app.kubernetes.io/part-of: crm-phase3
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: web-form
+        app.kubernetes.io/part-of: crm-phase3
+    spec:
+      # The Next.js standalone runtime built by web/Dockerfile (T033)
+      # runs as the unprivileged `nextjs:1001` user inside the image. The
+      # Pod-level securityContext repeats those values explicitly so the
+      # admission policy (PodSecurity restricted) sees the constraints
+      # without having to introspect the image.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web-form
+          image: web-form:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          envFrom:
+            - configMapRef:
+                name: web-form-config
+          env:
+            # BACKEND_API_URL points at the in-cluster FastAPI Service so
+            # the Next.js /api/submit proxy (T032) reaches the webform
+            # router (T034) without traversing the public ingress.
+            - name: BACKEND_API_URL
+              value: "http://api.$(POD_NAMESPACE).svc.cluster.local"
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          # Root path 308-redirects to /support, so a non-5xx response
+          # from / is sufficient evidence the Next.js runtime is up. Both
+          # probes target the same path the in-image HEALTHCHECK uses
+          # (web/Dockerfile T033) so behaviour stays consistent across
+          # docker-compose, bare `docker run`, and Kubernetes.
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          # Next.js writes its build cache under /.next/cache at runtime
+          # when ISR or fetch caching is engaged. With
+          # readOnlyRootFilesystem we mount an emptyDir there so the
+          # runtime can scribble without breaking the read-only
+          # invariant on the rest of the filesystem.
+          volumeMounts:
+            - name: nextjs-cache
+              mountPath: /app/.next/cache
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: nextjs-cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

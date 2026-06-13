@@ -1,0 +1,20 @@
+# Let's Encrypt production ClusterIssuer.
+# Only promote to this issuer after the staging issuer has successfully
+# completed an HTTP-01 challenge end-to-end; prod has strict rate limits
+# (50 certs / registered domain / week, 5 duplicate certs / week).
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+  labels:
+    app.kubernetes.io/part-of: crm-phase3
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: ACME_EMAIL                       # TODO: replace with team ops email before apply
+    privateKeySecretRef:
+      name: letsencrypt-prod-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx

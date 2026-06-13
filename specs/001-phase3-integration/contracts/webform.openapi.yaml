@@ -1,0 +1,245 @@
+openapi: 3.1.0
+info:
+  title: CRM Digital FTE Factory — Web Form ingestion contract
+  version: "1.0.0"
+  description: |
+    Public web form submission contract for the Sub-phase 3 channel
+    (US3). Mirrors the Pydantic v2 `WebFormRequest` model defined in
+    `services/api/routers/webform.py` (T034). The Next.js client at
+    `web/src/lib/webform-schema.ts` produces this exact shape via its
+    `toPayload()` helper.
+
+    Authoritative wire contract for both the production endpoint and
+    the contract test in T043.
+  contact:
+    name: CRM Digital FTE Factory
+    url: https://example.invalid/crm
+  license:
+    name: Internal
+servers:
+  - url: https://staging.example.invalid
+    description: Staging
+  - url: http://localhost:8080
+    description: Local dev
+tags:
+  - name: webform
+    description: Public web form ingestion (US3)
+paths:
+  /api/webform:
+    post:
+      tags: [webform]
+      operationId: submitWebform
+      summary: Submit a web form message
+      description: |
+        Public unauthenticated endpoint. Every request MUST carry a
+        valid CSRF double-submit cookie + header pair (`crm_csrf`
+        cookie minted by the Next.js middleware, echoed back as
+        `x-csrf-token`). Per-IP rate limit is 20/hour; per-customer
+        rate limit (keyed on the resolved `contact_value`) is 100/hour.
+        In production, the request body MUST include a reCAPTCHA v3
+        token whose verified score exceeds 0.5.
+      parameters:
+        - $ref: '#/components/parameters/CsrfHeader'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebFormRequest'
+            examples:
+              valid_email:
+                summary: Valid submission via email
+                value:
+                  name: "Aisha Khan"
+                  contact_method: "email"
+                  contact_value: "aisha@example.com"
+                  category: "billing"
+                  message: "I was double-charged for my March invoice and need a refund processed today."
+                  recaptcha_token: "03AGdBq25abc-...redacted..."
+              valid_phone:
+                summary: Valid submission via phone
+                value:
+                  name: "Jamal Brown"
+                  contact_method: "phone"
+                  contact_value: "+1 (415) 555-2671"
+                  category: "technical"
+                  message: "The mobile app crashes when I tap on the order history tab."
+                  recaptcha_token: "03AGdBq25xyz-...redacted..."
+              invalid_short_message:
+                summary: Invalid — message too short (≤9 chars)
+                value:
+                  name: "Sam"
+                  contact_method: "email"
+                  contact_value: "sam@example.com"
+                  message: "too short"
+              invalid_phone_shape:
+                summary: Invalid — phone fails regex
+                value:
+                  name: "Sam"
+                  contact_method: "phone"
+                  contact_value: "abc"
+                  message: "Hello there, please respond."
+      responses:
+        '202':
+          description: Accepted; queued for asynchronous processing.
+          headers:
+            x-correlation-id:
+              schema:
+                type: string
+                format: uuid
+              description: Server-assigned correlation id for tracing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebFormAccepted'
+        '400':
+          description: Bad request (reCAPTCHA failure, malformed JSON).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                recaptcha_low:
+                  value: { detail: "recaptcha_score_too_low" }
+                recaptcha_missing:
+                  value: { detail: "recaptcha_token_required" }
+        '403':
+          description: CSRF token missing or mismatched.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                csrf:
+                  value: { detail: "csrf_token_invalid" }
+        '422':
+          description: Validation failed (Pydantic).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+        '429':
+          description: Rate limit exceeded (per-IP or per-customer).
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds until the limiter window resets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                ip:
+                  value: { detail: "rate_limit_ip_exceeded" }
+                customer:
+                  value: { detail: "rate_limit_customer_exceeded" }
+        '502':
+          description: Upstream Kafka publish failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  parameters:
+    CsrfHeader:
+      name: x-csrf-token
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 256
+      description: |
+        Double-submit token. MUST equal the `crm_csrf` cookie minted
+        by the Next.js middleware on the first navigation.
+    CorrelationIdHeader:
+      name: x-correlation-id
+      in: header
+      required: false
+      schema:
+        type: string
+        format: uuid
+      description: |
+        Optional. When supplied, propagated through Kafka headers and
+        echoed on the response. Otherwise the server mints a UUID4.
+  schemas:
+    ContactMethod:
+      type: string
+      enum: [email, phone]
+    Category:
+      type: string
+      enum: [billing, technical, account, general]
+    WebFormRequest:
+      type: object
+      additionalProperties: false
+      required: [name, contact_method, contact_value, message]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+          description: Submitter's full name (trimmed).
+        contact_method:
+          $ref: '#/components/schemas/ContactMethod'
+        contact_value:
+          type: string
+          minLength: 1
+          maxLength: 320
+          description: |
+            Either an email address (validated via RFC) or a phone
+            number matching `^\+?[0-9 ()\-]{7,20}$`. Selection is
+            governed by `contact_method`.
+        category:
+          $ref: '#/components/schemas/Category'
+          nullable: true
+        message:
+          type: string
+          minLength: 10
+          maxLength: 4000
+        recaptcha_token:
+          type: string
+          maxLength: 4096
+          description: |
+            reCAPTCHA v3 token. Required in production; ignored when
+            the server is started without `RECAPTCHA_SECRET_KEY`.
+    WebFormAccepted:
+      type: object
+      required: [message_id, correlation_id, status]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+          description: Server-minted dedup key. Used by T036 against `processed_messages`.
+        correlation_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [accepted]
+    Error:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: string
+    ValidationError:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: array
+          items:
+            type: object
+            properties:
+              loc:
+                type: array
+                items:
+                  oneOf:
+                    - { type: string }
+                    - { type: integer }
+              msg:
+                type: string
+              type:
+                type: string

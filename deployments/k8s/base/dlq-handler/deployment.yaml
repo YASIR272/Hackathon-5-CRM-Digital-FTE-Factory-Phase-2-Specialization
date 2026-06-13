@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dlq-handler
+  labels:
+    app.kubernetes.io/name: dlq-handler
+    app.kubernetes.io/part-of: crm-phase3
+spec:
+  # Single replica is correct for the DLQ handler: it consumes from
+  # `*.dlq` topics with one Kafka consumer group, and the per-record
+  # decision tree (T039) is idempotent at the broker level — retries
+  # land back on the origin topic where the existing dedup gate (T037)
+  # absorbs them. A second replica would just split partitions; the
+  # simpler floor-of-one keeps the operational story honest.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dlq-handler
+      app.kubernetes.io/part-of: crm-phase3
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dlq-handler
+        app.kubernetes.io/part-of: crm-phase3
+    spec:
+      serviceAccountName: dlq-handler
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: dlq-handler
+          image: dlq-handler:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 8003
+          envFrom:
+            - configMapRef:
+                name: dlq-handler-config
+            - secretRef:
+                name: dlq-handler-secrets
+          # The placeholder lifecycle in services/dlq-handler/src/main.py
+          # already exposes a stable async loop; the readiness probe
+          # targets a TCP port so the dashboard row in T042 has a stable
+          # "pod is up" signal even before the metrics endpoint reports.
+          readinessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

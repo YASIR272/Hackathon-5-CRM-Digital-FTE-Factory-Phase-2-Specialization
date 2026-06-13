@@ -1,0 +1,72 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+*.egg-info/
+*.egg
+dist/
+build/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
+
+# Node.js / Next.js (web/)
+node_modules/
+.next/
+out/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Secrets / env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.kubeconfig
+kubeconfig*
+
+# Kubernetes / Helm
+*.secret.yaml
+secrets/local/
+.kube/
+
+# Terraform (none today, defensive)
+.terraform/
+*.tfstate*
+*.tfvars
+.terraform.lock.hcl
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+.vscode/
+.idea/
+
+# Test + chaos artifacts
+tests/load/results/
+tests/chaos/runs/
+docs/artifacts/24h-run-*/
+
+# Tempo / Loki / Prometheus local snapshots
+observability/**/data/
+
+# Local tooling binaries (do not commit)
+kind.exe
+*.exe

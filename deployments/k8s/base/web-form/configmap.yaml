@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web-form-config
+  labels:
+    app.kubernetes.io/name: web-form
+    app.kubernetes.io/part-of: crm-phase3
+data:
+  # Next.js runtime configuration. Matches the env vars the
+  # web/Dockerfile (T033) standalone server reads at startup.
+  NODE_ENV: "production"
+  PORT: "3000"
+  HOSTNAME: "0.0.0.0"
+  NEXT_TELEMETRY_DISABLED: "1"
+  # NEXT_PUBLIC_RECAPTCHA_SITE_KEY is intentionally absent here — when
+  # the operator sets it at apply time the SupportForm renders the
+  # reCAPTCHA disclosure copy; when unset the form runs without it
+  # (server-side score check is enforced by the FastAPI webform
+  # router, T034, regardless of what the client renders).

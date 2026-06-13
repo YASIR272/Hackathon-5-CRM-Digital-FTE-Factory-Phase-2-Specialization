@@ -1,357 +1,470 @@
-# CRM Digital FTE - Phase 2: Specialization Constitution
+# CRM Digital FTE - Phase 3: Integration Constitution
 
-**Version**: 2.0.0 | **Ratified**: 2026-04-02 | **Last Amended**: 2026-04-03
+**Version**: 3.0.0 | **Ratified**: 2026-04-17 | **Last Amended**: 2026-04-17
+
+---
+
+## Preamble
+
+Phase 1 proved the concept (keyword-based, JSON-file prototype). Phase 2 specialized the
+architecture around PostgreSQL, Kafka, OpenAI Agents SDK, and Kubernetes manifests — but
+channels, consumers, and the web surface were still scaffolded or simulated. Phase 3:
+**Integration** is where the system becomes real: live channel integrations (Gmail API,
+Twilio WhatsApp Sandbox, Next.js Web Form), real Kafka consumers processing live traffic,
+a Kubernetes deployment that can be exercised end-to-end, and a 24-hour multi-channel
+chaos test that certifies production readiness.
+
+This constitution extends and inherits from the Phase 2 Constitution (v2.0.0). Every
+Phase 2 principle remains in force unless explicitly superseded here. Where Phase 2
+said "must be capable of", Phase 3 says "must actually do".
 
 ---
 
 ## Core Principles
 
-### I. Production-First Architecture
+### I. Real Channel Integration (No Simulation)
 
-Every component must be production-ready from day one. Phase 1 validated the concept with keyword matching and JSON files. Phase 2 delivers a scalable, observable, maintainable system capable of handling real customer traffic with proper monitoring, error handling, and recovery.
+All three customer channels must be **live** in Phase 3. CLI simulators, fixture-only
+mocks, and stubbed webhooks are prohibited in deployed environments.
 
-### II. Database as Source of Truth
+- **Gmail**: Real Gmail API with OAuth 2.0 + Pub/Sub push notifications; watch() renewed
+  automatically before the 7-day expiry; history IDs checkpointed to PostgreSQL.
+- **WhatsApp**: Real Twilio WhatsApp Sandbox with signed webhook (X-Twilio-Signature
+  validated on every request); sandbox join code documented; outbound messages use
+  approved session templates.
+- **Web Form**: Next.js 14 production build deployed behind the same ingress, posting to
+  the FastAPI `/api/webform` endpoint with CSRF token + rate limiting.
 
-PostgreSQL is the single source of truth for all customer data, tickets, interactions, and agent state. All customer interactions persist to the database before response generation. Schema migrations are versioned and reversible. No flat files, no in-memory-only state, no data loss on restart.
+Mocks are permitted **only** in unit tests and CI integration tests. Staging and
+production MUST use real credentials.
 
-### III. Event-Driven Architecture
+### II. Production Readiness Over Feature Breadth
 
-All cross-service communication flows through Kafka. Services communicate via events, not direct API calls (except synchronous user-facing endpoints). This provides reliable message delivery, replay capability for debugging, and decouples services for independent scaling.
+Phase 3 freezes feature scope and hardens what exists. New agents, new channels, or new
+tools require a MAJOR version bump of this constitution. Time spent in Phase 3 is spent
+on: retries, idempotency, circuit breakers, graceful shutdown, migration safety, secret
+rotation, backpressure, and runbooks — **not** on new capabilities.
 
-### IV. Intelligent Agents with Structured Tools
+### III. The 24-Hour Multi-Channel Test is the Gate
 
-Replace Phase 1 keyword-based classification with OpenAI Agents SDK. Agents use defined tool schemas for structured outputs. All agent responses are validated against schemas before persistence. Agents cite knowledge base sources and never hallucinate. Agent costs are tracked per interaction.
+Phase 3 is not complete until the system passes the **24-Hour Multi-Channel Chaos Test**
+(see Testing Standards, §6). This is a non-negotiable, binary gate. A system that works
+for 23 hours and 55 minutes does not pass.
 
-### V. API-First Integration
+### IV. Observability is a Feature, Not a Log Line
 
-All external channels integrate via official APIs with proper authentication. Gmail uses OAuth 2.0 + PubSub for real-time delivery. WhatsApp uses Twilio API with webhook verification. Web forms use FastAPI endpoints with CSRF protection. No CLI simulation in production.
+Every request, every Kafka message, every agent tool call, every external API call must
+be traceable end-to-end via a single `correlation_id`. A support engineer must be able
+to answer "what happened to this customer's WhatsApp message at 03:17 UTC?" in under
+two minutes using only dashboards and logs — without attaching a debugger.
 
-### VI. Cross-Channel Memory Continuity
+- Structured JSON logs (timestamp, level, service, correlation_id, customer_id, event).
+- Prometheus metrics: RED (Rate, Errors, Duration) for every service + USE (Utilization,
+  Saturation, Errors) for every resource.
+- OpenTelemetry traces spanning: webhook → Kafka → consumer → agent → DB → response.
+- Grafana dashboards per service; alerts on SLO burn rate, not on raw thresholds.
 
-Customer context persists across all channels. A customer who emails, then uses WhatsApp, then submits a web form has unified history visible to agents. Single customer record in PostgreSQL with channel-agnostic schema. Memory updates are atomic.
+### V. Security by Default
 
-### VII. Observability by Default
+All integration points are adversarial surfaces. Phase 3 assumes the network is hostile.
 
-Every service emits structured logs, metrics, and traces. No silent failures. Structured JSON logging includes timestamp, level, service, correlation_id, and message. Prometheus metrics track request count, latency (p50/p95/p99), and error rate. Distributed tracing via OpenTelemetry enables rapid diagnosis.
+- Every webhook verifies signatures before deserializing the payload.
+- Every secret is mounted from Kubernetes Secrets (or an external secret store); no
+  secrets in code, config maps, env files committed to git, or container images.
+- Every external API call uses a dedicated service account with least privilege.
+- PII is encrypted at rest (AES-256) and redacted in logs (emails, phones, names).
+- Rate limits enforced per customer AND per channel AND per IP.
+- Dependency scanning (Trivy or equivalent) gates every container build.
+
+### VI. Scalability via Horizontal, Stateless Services
+
+Every service except stateful stores (PostgreSQL, Kafka) must be horizontally scalable
+and stateless. Session state, webhook dedup state, and consumer offsets live in
+PostgreSQL or Kafka — never in a pod's memory or local disk.
+
+- HorizontalPodAutoscaler on every Deployment with CPU and custom metric triggers.
+- Kafka consumer groups with partition counts sized for 3x current peak.
+- Database connection pooling (PgBouncer) with connection caps per service.
+- Graceful shutdown: SIGTERM → stop accepting work → drain in-flight → commit offsets →
+  exit within 30s.
+
+### VII. Event-Driven Integration with Exactly-Once Semantics
+
+Kafka is the backbone of Phase 3. All channel ingestion writes to Kafka before any
+business logic runs. Consumers are idempotent and commit offsets only after successful
+processing.
+
+- Producers include `message_id` (UUID) and `correlation_id` in every event.
+- Consumers use a dedup table (`processed_messages`) keyed on `message_id` with a
+  30-day TTL — a replay is safe.
+- Dead-letter topics (`*.dlq`) for poison messages; alerts fire when DLQ depth > 0.
+- At-least-once delivery + idempotent consumers = effective exactly-once.
 
 ---
 
-## Technology Stack
+## Technology Decisions
 
-### Approved Technologies
+### Approved Technologies (Phase 3 Additions & Confirmations)
 
-| Layer | Technology | Version | Justification |
-|-------|-----------|---------|---------------|
-| Database | PostgreSQL | 15+ | ACID guarantees, JSON support, proven at scale |
-| Event Streaming | Apache Kafka | 3.5+ | Reliable delivery, replay capability, decoupling |
-| Backend API | FastAPI | 0.104+ | Async support, OpenAPI docs, type safety |
-| Agent Framework | OpenAI Agents SDK | Latest | Structured tool use, multi-turn conversations |
-| Email Integration | Gmail API + PubSub | v1 | Real-time push, OAuth 2.0 |
-| WhatsApp Integration | Twilio API | Latest | Official WhatsApp Business API |
-| Web Frontend | Next.js 14 + React 18 | Latest | SSR, API routes, TypeScript |
-| Containers | Docker | 24+ | Standard containerization |
-| Orchestration | Kubernetes | 1.28+ | Production-grade orchestration |
-| Observability | Prometheus + Grafana | Latest | Metrics and dashboards |
-| Tracing | OpenTelemetry | Latest | Distributed tracing standard |
+| Layer | Technology | Version | Status | Justification |
+|-------|-----------|---------|--------|---------------|
+| Agent Framework | OpenAI Agents SDK | Latest | **Promoted to prod** | Structured tools, function calling, traceability |
+| Email Integration | Gmail API + Cloud Pub/Sub | v1 | **New (live)** | Push delivery, OAuth 2.0, quota headroom for 24h test |
+| WhatsApp Integration | Twilio WhatsApp Sandbox | 2010-04-01 | **New (live)** | Official API, webhook-based, signature verification |
+| Web Frontend | Next.js 14 (App Router) + React 18 | 14.2+ | **Promoted to prod** | SSR, Edge runtime, TypeScript, Tailwind |
+| Event Streaming | Apache Kafka | 3.5+ | Confirmed | Real consumers in Phase 3 (Phase 2 was scaffolding) |
+| Backend API | FastAPI | 0.104+ | Confirmed | Async, OpenAPI, Pydantic v2 |
+| Database | PostgreSQL | 15+ | Confirmed | Source of truth, ACID |
+| Orchestration | Kubernetes | 1.28+ | **Promoted to prod** | Live deployment of all services |
+| Ingress | NGINX Ingress Controller | 1.10+ | **New** | TLS termination, rate limits, routing |
+| Secrets | Kubernetes Secrets + External Secrets Operator | Latest | **New** | Rotation without restart |
+| Observability | Prometheus + Grafana + Loki + Tempo | Latest | **Expanded** | Metrics + logs + traces, unified |
+| CI/CD | GitHub Actions | Latest | **New** | Build, test, scan, deploy |
+| Container Registry | GitHub Container Registry (GHCR) | Latest | **New** | Signed images, SBOMs |
 
-### Prohibited Technologies
+### Prohibited in Phase 3
 
-- Flat-file storage for production data (logs acceptable)
-- Synchronous polling for message retrieval (use webhooks/PubSub)
-- Hardcoded secrets in code or Dockerfiles
-- Keyword-based classification (Phase 1 only)
-- Single-threaded blocking operations in API endpoints
+- **CLI simulators** in staging or production (unit tests only).
+- **Polling** Gmail/Twilio instead of webhooks/Pub/Sub.
+- **In-memory** consumer offset tracking or dedup state.
+- **Synchronous** calls between services where a Kafka event would suffice.
+- **Unsigned** container images in the cluster.
+- **Shared** OAuth/API credentials across services (each service gets its own).
+- **New agents or new channels** without a constitution amendment.
+
+### Technology Rationale (Architecturally Significant)
+
+**Why Twilio WhatsApp Sandbox over WhatsApp Cloud API?** Sandbox has zero onboarding
+friction for the 24-hour test; Cloud API requires business verification that blocks the
+hackathon timeline. A migration ADR is expected in Phase 4.
+
+**Why Gmail API + Pub/Sub over IMAP?** Push delivery, no polling cost, OAuth 2.0
+natively, and Google's 7-day watch renewal is a known pattern. IMAP IDLE has connection
+stability issues under Kubernetes pod churn.
+
+**Why Next.js 14 App Router?** Server components reduce client JS, built-in API routes
+eliminate a BFF tier, and Vercel/self-hosted parity means the same build runs in k8s.
+
+**Why promote Kubernetes (not Docker Compose) for Phase 3?** The 24-hour test requires
+HPA, rolling restarts, liveness/readiness probes, and pod anti-affinity — all first-
+class in k8s, absent in Compose.
 
 ---
 
 ## Folder Structure
 
+Phase 3 **extends** the Phase 2 structure. No top-level directories are removed.
+Additions are marked **[NEW]** and changes **[CHANGED]**.
+
 ```
-Phase-2-Specialization/
-├── specs/                          # Feature specifications and constitution
-│   ├── sp.constitution.md
+Phase-3-Integration/
+├── specs/                              # Feature specs & constitution
+│   ├── sp.constitution.md              # [CHANGED] This file (v3.0.0)
 │   └── <feature-name>/
 │       ├── spec.md
 │       ├── plan.md
 │       └── tasks.md
 │
-├── services/                       # Microservices (isolated)
-│   ├── api/                        # FastAPI backend
-│   ├── agents/                     # OpenAI Agents SDK agents
-│   ├── kafka-consumer/             # Kafka message processor
-│   ├── gmail-integration/          # Gmail API + PubSub
-│   └── whatsapp-integration/       # Twilio WhatsApp webhook
+├── services/                           # Microservices
+│   ├── api/                            # FastAPI backend (hardened)
+│   ├── agents/                         # OpenAI Agents SDK (prod wiring)
+│   ├── kafka-consumer/                 # [CHANGED] Real consumers, not stubs
+│   ├── gmail-integration/              # [CHANGED] Real OAuth + Pub/Sub push
+│   │   ├── src/
+│   │   │   ├── oauth.py
+│   │   │   ├── pubsub_handler.py
+│   │   │   ├── watch_renewer.py        # [NEW] Cron job for watch() renewal
+│   │   │   └── history_checkpoint.py   # [NEW] historyId persistence
+│   │   └── tests/
+│   ├── whatsapp-integration/           # [CHANGED] Real Twilio webhook
+│   │   ├── src/
+│   │   │   ├── webhook.py
+│   │   │   ├── signature.py            # [NEW] X-Twilio-Signature verification
+│   │   │   └── outbound.py             # [NEW] Approved template sender
+│   │   └── tests/
+│   └── dlq-handler/                    # [NEW] Dead-letter queue processor
 │
-├── web/                            # Next.js web support form
-│   ├── src/app/
-│   ├── components/
+├── web/                                # Next.js 14 Web Form (production)
+│   ├── src/
+│   │   ├── app/
+│   │   │   ├── (public)/support/       # [NEW] Customer-facing form
+│   │   │   └── api/submit/             # [NEW] Proxy to FastAPI
+│   │   ├── components/
+│   │   └── lib/
+│   ├── public/
+│   ├── next.config.mjs
 │   └── Dockerfile
 │
-├── database/                       # PostgreSQL schema and migrations
+├── database/                           # PostgreSQL
 │   ├── migrations/
+│   │   ├── 001_phase2_baseline.sql
+│   │   ├── 002_processed_messages.sql  # [NEW] Idempotency/dedup table
+│   │   ├── 003_gmail_checkpoints.sql   # [NEW] historyId store
+│   │   └── 004_secret_rotation_log.sql # [NEW] Rotation audit
 │   ├── schema.sql
 │   └── seed_data.sql
 │
-├── deployments/                    # Kubernetes manifests
+├── deployments/                        # Kubernetes
 │   ├── k8s/
-│   ├── docker-compose.yml
+│   │   ├── base/                       # [NEW] Kustomize base
+│   │   ├── overlays/
+│   │   │   ├── staging/                # [NEW]
+│   │   │   └── prod/                   # [NEW]
+│   │   ├── ingress/                    # [NEW] NGINX Ingress + TLS
+│   │   ├── hpa/                        # [NEW] HorizontalPodAutoscalers
+│   │   ├── network-policies/           # [NEW] NetworkPolicy per service
+│   │   └── secrets/                    # [NEW] ExternalSecret definitions
+│   ├── docker-compose.yml              # Local dev only
 │   └── helm/
 │
-├── tests/                          # Integration and E2E tests
+├── observability/                      # [NEW] Entire directory
+│   ├── prometheus/
+│   │   ├── rules.yaml                  # Alerting rules + SLOs
+│   │   └── scrape-configs.yaml
+│   ├── grafana/
+│   │   ├── dashboards/
+│   │   │   ├── api-slo.json
+│   │   │   ├── kafka-lag.json
+│   │   │   ├── agent-costs.json
+│   │   │   └── channel-health.json
+│   │   └── provisioning/
+│   ├── loki/
+│   └── tempo/
+│
+├── tests/                              # Integration + E2E + load + chaos
 │   ├── integration/
 │   ├── e2e/
-│   └── load/
+│   │   ├── gmail/                      # [NEW]
+│   │   ├── whatsapp/                   # [NEW]
+│   │   └── webform/                    # [NEW]
+│   ├── load/
+│   │   └── k6/                         # [NEW] k6 scripts for load tests
+│   └── chaos/                          # [NEW] 24-hour test harness
+│       ├── scenarios/
+│       ├── injectors/                  # Pod kill, network partition, etc.
+│       └── scorecard.py
 │
-├── docs/                           # Documentation
+├── .github/                            # [NEW]
+│   └── workflows/
+│       ├── ci.yml
+│       ├── container-build.yml
+│       └── deploy-staging.yml
+│
+├── docs/                               # Documentation
 │   ├── architecture.md
 │   ├── api.md
-│   └── runbook.md
+│   ├── runbook.md                      # [CHANGED] Expanded for Phase 3
+│   ├── oncall-playbook.md              # [NEW]
+│   └── chaos-test-report.md            # [NEW] Filled after 24h test
 │
-└── history/                        # SDD artifacts
+└── history/                            # SDD artifacts (unchanged)
     ├── prompts/
     └── adr/
 ```
 
-**Key Principles:**
-- **Service Isolation**: Each service has its own src/, tests/, Dockerfile, and dependencies
-- **Database Centralization**: All schema definitions in database/, not scattered across services
-- **Deployment Separation**: All K8s manifests in deployments/, not mixed with application code
-- **Test Organization**: Unit tests with code, integration tests in top-level tests/
+**Structural Rules:**
+
+1. **Additive only** — Phase 3 does not delete Phase 2 directories. Deprecations are
+   marked in code comments and removed in Phase 4.
+2. **Service boundaries are firm** — no cross-service imports. Services share contracts
+   via Kafka event schemas and OpenAPI specs, not Python modules.
+3. **Every new service** gets: `src/`, `tests/`, `Dockerfile`, `requirements.txt` (or
+   `package.json`), a Kubernetes Deployment+Service+HPA in `deployments/k8s/base/`, and
+   a Prometheus ServiceMonitor in `observability/prometheus/`.
+4. **Migrations are forward-only and reversible** — every `NNN_up.sql` has a
+   `NNN_down.sql` tested in CI.
 
 ---
 
-## Security, Privacy & Compliance
-
-### Authentication & Authorization
-- All API endpoints require JWT tokens (except public webhooks with signature verification)
-- Internal services authenticate via mutual TLS or service accounts
-- Customer IDs validated against PostgreSQL before data access
-- Agents cannot access customer data outside assigned tickets
-
-### Data Privacy
-- Customer names, emails, phone numbers encrypted at rest in PostgreSQL
-- Customer interactions retained for 90 days, then archived or deleted
-- System supports customer data deletion requests within 30 days
-- All PII access logged with timestamp, user, and purpose
+## Security & Compliance Rules
 
 ### Secrets Management
-- API keys, database passwords, OAuth tokens injected via environment variables or Kubernetes Secrets
-- All secrets support rotation without service restart
-- Services have minimal permissions (read-only database users where applicable)
 
-### Input Validation
-- All webhooks (Twilio, Gmail PubSub) verify signatures before processing
-- All database queries use parameterized statements (no SQL injection)
-- Web form inputs sanitized before rendering (no XSS)
-- API endpoints enforce rate limits (100 req/min per customer)
+- **All secrets** (OAuth refresh tokens, Twilio auth tokens, DB passwords, OpenAI API
+  keys, JWT signing keys) are stored in Kubernetes Secrets, projected via
+  `ExternalSecret` objects from an external store (HashiCorp Vault, AWS Secrets Manager,
+  or 1Password Connect — chosen in Phase 3 ADR).
+- **No secrets in git** — pre-commit hook + CI scan (gitleaks) enforce this.
+- **Rotation**: every secret supports rotation without pod restart (SIGHUP reload or
+  short-lived token refresh). Rotation events logged to `secret_rotation_log` table.
+- **Scope**: each service has its own secret namespace; no shared credentials.
 
----
+### Webhook & Integration Security
 
-## Agent Architecture
+- **Twilio**: `X-Twilio-Signature` verified on every inbound webhook using the
+  service's auth token. Requests with invalid signatures return 403 and are logged to a
+  security-events topic.
+- **Gmail Pub/Sub**: push subscription uses OIDC token verification; only requests
+  bearing a valid Google-signed JWT from our service account are processed.
+- **Web Form**: CSRF token (double-submit cookie), rate limit (20 submissions / IP / hr,
+  100 / customer / hr), reCAPTCHA v3 score > 0.5, and server-side input sanitization.
 
-### Agent Responsibilities
+### PII & Data Protection
 
-| Agent | Purpose | Key Tools | Output |
-|-------|---------|-----------|--------|
-| **Intent Agent** | Classify intent, extract entities, detect sentiment | `classify_intent`, `extract_entities`, `detect_sentiment` | Structured intent + entities + sentiment |
-| **Response Agent** | Generate channel-appropriate responses | `search_kb`, `format_response`, `cite_sources` | Response text + KB citations |
-| **Escalation Agent** | Decide if human escalation needed | `check_escalation_rules`, `calculate_confidence`, `assess_health` | Escalate (yes/no) + routing team |
+- **Encryption at rest**: customer names, emails, and phone numbers stored in `BYTEA`
+  columns encrypted with pgcrypto (key from KMS).
+- **Encryption in transit**: TLS 1.2+ on every external ingress; mTLS between services
+  in-cluster (via service mesh or cert-manager-issued certs).
+- **Log redaction**: structured logger redacts fields named `email`, `phone`, `name`,
+  `ssn`, `credit_card` before emission. Redaction is a library, not per-call discipline.
+- **Retention**: interaction rows retained 90 days, then archived to cold storage;
+  customer data deleted within 30 days of a verified deletion request.
+- **Audit log**: every PII read logs `(timestamp, actor, customer_id, purpose,
+  correlation_id)` to an append-only `pii_access_log` table.
 
-### Tool Design Principles
+### Network Security
 
-1. **Structured Outputs**: Every tool returns JSON with defined schema (no free-form text)
-2. **Idempotency**: Tools are safe to retry (e.g., ticket creation checks for duplicates)
-3. **Error Handling**: Tools return error objects, not exceptions that crash agents
-4. **Observability**: Every tool call logs: tool name, input params, output, duration, success/failure
+- **NetworkPolicy** on every namespace: default-deny, then allow-list per service.
+- **Ingress**: only the NGINX ingress controller and the Next.js web form are
+  internet-reachable. All backend services are cluster-internal only.
+- **Egress**: restricted to known external domains (Gmail, Twilio, OpenAI). Egress via
+  a proxy with allowlist enforcement.
 
-### Agent Constraints
+### Compliance Posture
 
-- Agents call tools; tools access database (no direct database access)
-- Agents use tools that wrap external APIs (no direct API calls)
-- Agent prompts + context stay under 100k tokens
-- Every agent invocation logs token usage and estimated cost
-
-### Knowledge Base Grounding
-
-- Response Agent must cite KB article IDs in responses
-- If KB search returns no results, agent escalates or says "I don't have information on this"
-- All KB articles have metadata: title, last_updated, author, version
-
----
-
-## Database & Event-Driven Design
-
-### PostgreSQL Schema Principles
-
-- **Normalization**: No duplicate customer records across channels
-- **Audit Trails**: All tables have `created_at` and `updated_at` timestamps
-- **Soft Deletes**: Customer and ticket deletions use `deleted_at` column
-- **Indexes**: All foreign keys and frequently queried columns indexed
-
-### Core Tables
-
-```sql
-customers (
-  id UUID PRIMARY KEY,
-  email TEXT UNIQUE,
-  phone TEXT UNIQUE,
-  name_encrypted BYTEA,
-  vip_status BOOLEAN DEFAULT FALSE,
-  created_at TIMESTAMP,
-  updated_at TIMESTAMP,
-  deleted_at TIMESTAMP
-)
-
-tickets (
-  id UUID PRIMARY KEY,
-  ticket_number TEXT UNIQUE,
-  customer_id UUID REFERENCES customers(id),
-  channel TEXT,
-  status TEXT,
-  assigned_team TEXT,
-  created_at TIMESTAMP,
-  resolved_at TIMESTAMP
-)
-
-interactions (
-  id UUID PRIMARY KEY,
-  ticket_id UUID REFERENCES tickets(id),
-  customer_id UUID REFERENCES customers(id),
-  channel TEXT,
-  direction TEXT,
-  message_text TEXT,
-  intent TEXT,
-  sentiment FLOAT,
-  confidence FLOAT,
-  agent_cost_usd DECIMAL(10,4),
-  created_at TIMESTAMP
-)
-
-customer_memory (
-  customer_id UUID PRIMARY KEY REFERENCES customers(id),
-  interaction_count INT,
-  channels_used JSONB,
-  topics JSONB,
-  sentiment_trend JSONB,
-  engagement_level TEXT,
-  communication_style TEXT,
-  updated_at TIMESTAMP
-)
-```
-
-### Kafka Topics
-
-| Topic | Purpose | Retention |
-|-------|---------|-----------|
-| `inbound.email` | Gmail messages | 7 days |
-| `inbound.whatsapp` | Twilio WhatsApp messages | 7 days |
-| `inbound.webform` | Web form submissions | 7 days |
-| `tickets.created` | New ticket events | 30 days |
-| `tickets.escalated` | Escalation events | 30 days |
-| `responses.generated` | Agent responses | 7 days |
-| `memory.updated` | Customer memory changes | 7 days |
-
-### Event Schema Rules
-
-- All events include `correlation_id` for tracing
-- All events include ISO 8601 timestamps
-- Event schemas include `schema_version` field
-- Schema changes are backward compatible for 90 days
+Phase 3 is not a certified environment, but targets GDPR-aligned behaviors:
+data minimization, right-to-erasure, audit logs, and breach-notification-ready logging.
+A formal compliance audit is scheduled for Phase 4.
 
 ---
 
-## Deployment & Scalability
+## Testing Standards
 
-### Kubernetes Requirements
+Phase 3 testing is more stringent than Phase 2. The pyramid is the same; the gates are higher.
 
-Every service must have:
-1. **Deployment Manifest**: Replicas, resource limits, health checks
-2. **Service Manifest**: ClusterIP or LoadBalancer for external access
-3. **ConfigMap**: Non-secret configuration (Kafka brokers, database host)
-4. **Secret**: Sensitive configuration (database password, API keys)
-5. **HorizontalPodAutoscaler**: CPU-based scaling (target: 70% CPU utilization)
+### 1. Unit Tests
 
-### Resource Limits
+- **Coverage target**: 85% line coverage per service (up from 80% in Phase 2).
+- **Location**: `services/<name>/tests/unit/`.
+- **Requirements**:
+  - Every pure function with business logic has a unit test.
+  - External calls (Gmail, Twilio, OpenAI, Kafka, DB) are mocked with contract-verified
+    fakes (e.g., `moto`, `responses`, `confluent_kafka.Mock`).
+  - Tests run in < 60s per service in CI.
+- **Run frequency**: every commit (pre-push hook + CI).
 
-| Service | CPU Request | CPU Limit | Memory Request | Memory Limit | Replicas (min/max) |
-|---------|-------------|-----------|----------------|--------------|-------------------|
-| API | 500m | 2000m | 512Mi | 2Gi | 2 / 10 |
-| Agents | 1000m | 4000m | 1Gi | 4Gi | 2 / 8 |
-| Kafka Consumer | 500m | 2000m | 512Mi | 2Gi | 2 / 6 |
-| Gmail Integration | 250m | 1000m | 256Mi | 1Gi | 1 / 3 |
-| WhatsApp Integration | 250m | 1000m | 256Mi | 1Gi | 1 / 3 |
-| PostgreSQL | 2000m | 4000m | 4Gi | 8Gi | 1 (StatefulSet) |
-| Kafka | 1000m | 2000m | 2Gi | 4Gi | 3 (StatefulSet) |
+### 2. Integration Tests
 
-### Health Checks
+- **Location**: `tests/integration/` and `services/<name>/tests/integration/`.
+- **Requirements**:
+  - Every Kafka topic has a producer+consumer round-trip test.
+  - Every API endpoint has a contract test against a real (Testcontainers) PostgreSQL
+    + Kafka.
+  - Every migration has an up/down test.
+- **Run frequency**: every PR.
 
-- **Liveness Probe** (`/health/live`): Returns 200 if service is running
-- **Readiness Probe** (`/health/ready`): Returns 200 if service can handle traffic (database connected, Kafka reachable)
-- **Startup Probe** (`/health/startup`): Returns 200 when initialization complete
+### 3. End-to-End (E2E) Tests
 
-### Scalability Targets
+- **Location**: `tests/e2e/`.
+- **Requirements**:
+  - **Gmail E2E**: send a real email to a test mailbox → assert ticket created,
+    response sent within 30s, customer memory updated.
+  - **WhatsApp E2E**: send a message via Twilio sandbox → assert same.
+  - **WebForm E2E**: submit form via Playwright → assert same.
+  - **Cross-channel E2E**: same customer contacts via email + WhatsApp + web form; all
+    three interactions appear in unified memory.
+- **Run frequency**: nightly against staging; every PR against ephemeral env.
 
-- **Throughput**: 1000 messages/minute across all channels
-- **Latency**: p95 response time < 2 seconds (message receipt to response sent)
-- **Availability**: 99.9% uptime (43 minutes downtime/month allowed)
-- **Data Volume**: Support 100k customers, 1M tickets, 10M interactions
+### 4. Load Tests
+
+- **Tool**: k6 (scripts in `tests/load/k6/`).
+- **Scenarios**:
+  - **Sustained**: 1000 msg/min for 30 minutes across 3 channels (33% each).
+  - **Spike**: 0 → 3000 msg/min in 10s, hold 2 minutes.
+  - **Soak**: 500 msg/min for 4 hours.
+- **Success criteria**:
+  - Zero message loss (producer ACKs = consumer commits).
+  - p95 end-to-end latency < 3s under sustained load.
+  - p99 < 8s under spike.
+  - HPA scales within 2 minutes of load increase.
+  - No memory leaks (RSS stable after warmup).
+- **Run frequency**: weekly + before the 24-hour test.
+
+### 5. Chaos Tests (Pre-24h)
+
+- **Tool**: custom harness in `tests/chaos/` (uses `chaos-mesh` or `litmus`).
+- **Scenarios**:
+  - Kill a random API pod every 5 minutes.
+  - Partition Kafka from one consumer for 60s.
+  - Inject 500ms latency on OpenAI API.
+  - Expire Gmail OAuth token mid-stream.
+  - Twilio returns 429 for 2 minutes.
+- **Success criteria**: zero customer-visible errors; all DLQs drain within SLO.
+- **Run frequency**: before the 24-hour test, and weekly in staging.
+
+### 6. The 24-Hour Multi-Channel Chaos Test (Phase 3 Gate)
+
+This is the **single binary gate** for Phase 3 completion.
+
+**Setup:**
+- Full production-replica k8s cluster (staging).
+- All 3 channels live: Gmail (real inbox), Twilio WhatsApp Sandbox, Next.js form.
+- Synthetic customer generator producing realistic traffic mix:
+  - 40% email, 35% WhatsApp, 25% web form
+  - Baseline: 100 msg/min; random spikes to 500 msg/min every 2 hours
+  - 20% of customers use multiple channels (to stress cross-channel memory)
+
+**During the 24 hours:**
+- Chaos injectors run continuously (pod kills, network delays, API throttling).
+- One planned rolling restart of every service at hour 12.
+- One secret rotation at hour 18.
+
+**Pass criteria (ALL must hold):**
+
+| Metric | Target |
+|--------|--------|
+| Uptime | ≥ 99.9% (≤ 86s total downtime) |
+| Message loss | Zero |
+| p95 end-to-end latency | < 2s |
+| p99 end-to-end latency | < 5s |
+| Error rate | < 1% |
+| Escalation rate | 15–40% (healthy band) |
+| Cross-channel memory accuracy | 100% (sampled audit of 200 customers) |
+| DLQ depth at end | 0 (all poison messages resolved) |
+| Agent cost variance | Within ±15% of forecast |
+| Zero P0/P1 incidents | Required |
+| Alert fatigue | < 5 false-positive alerts total |
+
+**Scorecard** is produced by `tests/chaos/scorecard.py` and committed to
+`docs/chaos-test-report.md`. A failed 24-hour test requires root-cause analysis, a
+fix, and a **fresh 24-hour run** — partial credit is not accepted.
+
+### Test Data & Hygiene
+
+- Synthetic PII only (Faker-generated, deterministically seeded per test).
+- Tests clean up after themselves (tear-down deletes ticket, customer, Kafka topic).
+- Tests never run against production DB, Kafka, or Twilio/Gmail/OpenAI prod credentials.
+- Each test run gets a unique `correlation_id` prefix for traceability.
 
 ---
 
-## Testing & Acceptance Criteria
+## Deployment & Release Standards
 
-### Test Pyramid
+### Environments
 
-| Test Type | Coverage Target | Location | Run Frequency |
-|-----------|----------------|----------|---------------|
-| Unit Tests | 80% code coverage | `services/*/tests/` | Every commit |
-| Integration Tests | All service boundaries | `tests/integration/` | Every PR |
-| Contract Tests | All API endpoints | `services/api/tests/contract/` | Every PR |
-| E2E Tests | Critical user journeys | `tests/e2e/` | Nightly |
-| Load Tests | Scalability targets | `tests/load/` | Weekly |
+| Environment | Purpose | Data | Secrets | Auto-Deploy |
+|-------------|---------|------|---------|-------------|
+| **local** | Developer laptop | Docker Compose, synthetic | `.env.local` (gitignored) | N/A |
+| **ci** | Ephemeral per-PR | Testcontainers | GitHub Secrets (short-lived) | On PR open |
+| **staging** | Pre-prod, 24h test target | Synthetic + anonymized | ExternalSecret from Vault | On merge to `main` |
+| **prod** | Live customers (Phase 4) | Real | ExternalSecret from Vault | Manual approval |
 
-### Test Requirements
+### Release Gates (Staging → Prod)
 
-- Every function with business logic has unit tests
-- Every Kafka topic producer/consumer pair has integration tests
-- Every API endpoint has OpenAPI schema validation
-- All 3 channels (email, WhatsApp, web form) have end-to-end tests
-- System handles 1000 msg/min for 10 minutes without errors
+Prod deploys (in Phase 4, previewed now) require:
+1. Green CI on `main`.
+2. Staging has been running current image for ≥ 24 hours without P0/P1.
+3. 24-hour test scorecard on file and passing.
+4. Manual approval from two team members.
+5. Runbook entry for any known limitations.
 
-### Test Data
+### Rollback
 
-- Test suite uses synthetic customer data (no real PII)
-- Tests clean up after themselves (delete test tickets/customers)
-- Tests never run against production database or Kafka
-
-### Phase 2 Completion Criteria
-
-Before declaring Phase 2 complete, the system must pass:
-
-**1. 24-Hour Multi-Channel Test**
-- Process real messages from all 3 channels for 24 hours
-- Zero crashes
-- < 5% error rate
-- p95 latency < 2s
-- Escalation rate 15-40%
-- Cross-channel memory continuity verified
-
-**2. Load Test**
-- Handle 1000 messages/minute for 10 minutes
-- Zero message loss
-- p95 latency < 3s
-- All services auto-scale correctly
-
-**3. Security Audit**
-- No hardcoded secrets
-- All webhooks verify signatures
-- PII encrypted at rest
-- SQL injection tests pass
-
-**4. Observability Validation**
-- All services emit structured JSON logs
-- Prometheus metrics (request count, latency, errors)
-- Distributed traces with correlation IDs
+- **Image rollback**: `kubectl rollout undo` within 2 minutes.
+- **Schema rollback**: every migration has a tested `down.sql`; rollback window is 1
+  release (migrations are backward-compatible across one version).
+- **Kafka schema rollback**: event schemas are additive for 90 days; consumers tolerate
+  unknown fields.
 
 ---
 
@@ -360,24 +473,41 @@ Before declaring Phase 2 complete, the system must pass:
 ### When to Amend
 
 This constitution must be amended when:
-- Technology stack changes (adding/removing approved technologies)
-- Architecture changes (modifying service boundaries or data flow)
-- Security policy changes (new compliance requirements)
-- Principle violations (justified exceptions that should become new rules)
+- A new channel, agent, or major technology is adopted.
+- A core principle is weakened, strengthened, or retired.
+- Security or compliance requirements change (new regulation, new audit finding).
+- The 24-hour test criteria change.
 
-### Amendment Procedure
+### Procedure
 
-1. **Propose**: Create ADR documenting the change and rationale
-2. **Review**: Team reviews ADR (minimum 2 approvals required)
-3. **Update**: Amend constitution with version bump (MAJOR for breaking changes, MINOR for additions)
-4. **Propagate**: Update all dependent templates and documentation
-5. **Announce**: Notify team of changes and effective date
+1. **Propose**: open an ADR in `history/adr/NNN-title.md` describing the change,
+   rationale, alternatives considered, and blast radius.
+2. **Review**: minimum 2 team approvals on the ADR PR. Security/compliance changes
+   require a security reviewer.
+3. **Amend**: update `specs/sp.constitution.md` with a version bump:
+   - **MAJOR**: removing or materially weakening a principle, changing the 24-h gate.
+   - **MINOR**: adding a principle, tightening standards, adding tech to the approved list.
+   - **PATCH**: clarifications, typos, non-semantic refinements.
+4. **Propagate**: update dependent templates (`plan-template.md`, `tasks-template.md`,
+   `spec-template.md`), runbooks, and CI checks.
+5. **Announce**: append to Version History below; notify team in the standup following
+   the merge; effective date is the merge date unless otherwise specified.
+6. **Sync Impact Report**: prepend as an HTML comment at the top of this file listing:
+   old→new version, modified/added/removed principles, dependent files updated.
 
 ### Version History
 
-- **Version 2.0.0** (2026-04-02): Initial Phase 2 constitution - production-grade architecture
-- **Version 1.0.0** (2026-03-27): Phase 1 constitution (prototype/incubation) - SUPERSEDED
+- **Version 3.0.0** (2026-04-17): **Phase 3 Integration constitution.** Real Gmail API,
+  Twilio WhatsApp Sandbox, Next.js web form, real Kafka consumers, Kubernetes
+  deployment, 24-hour multi-channel chaos test as completion gate. Adds observability,
+  chaos testing, CI/CD, secret rotation, NetworkPolicy, and idempotency standards.
+  Supersedes v2.0.0.
+- **Version 2.0.0** (2026-04-02): Phase 2 Specialization constitution (PostgreSQL,
+  Kafka scaffolding, OpenAI Agents SDK, Kubernetes manifests). SUPERSEDED.
+- **Version 1.0.0** (2026-03-27): Phase 1 Incubation constitution (keyword matching,
+  JSON files). SUPERSEDED.
 
 ---
 
-This constitution governs all work during Phase 2: Specialization.
+This constitution governs all work during **Phase 3: Integration**. It is the binding
+reference for every spec, plan, task, ADR, and PR authored during this phase.

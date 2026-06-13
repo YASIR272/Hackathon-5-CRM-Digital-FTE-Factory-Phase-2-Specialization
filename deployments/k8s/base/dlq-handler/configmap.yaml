@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dlq-handler-config
+  labels:
+    app.kubernetes.io/name: dlq-handler
+    app.kubernetes.io/part-of: crm-phase3
+data:
+  LOG_LEVEL: "INFO"
+  METRICS_PORT: "8003"
+  # Mirrors the defaults pinned in services/dlq-handler/config.py; the
+  # ConfigMap surface lets ops adjust the topic list per environment
+  # without rebuilding the image. The `tickets.created.dlq` entry is
+  # populated by the response consumer (T038) when its publish path
+  # exhausts retries; the `inbound.*.dlq` entries are populated by the
+  # ingest consumer (T036) and the per-channel webhook receivers.
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  KAFKA_GROUP_ID: "dlq-handler"
+  DLQ_TOPICS: "inbound.webform.dlq,inbound.gmail.dlq,inbound.whatsapp.dlq,tickets.created.dlq"
+  # Retry-budget knob for replayer.process_record (T039). 3 = one
+  # retry-eligible delivery, two replays, then exhausted → parker.
+  DLQ_MAX_ATTEMPTS: "3"
+  # Depth-alert window in seconds (parker.DepthAlerter). 300s matches
+  # the spec acceptance: alert when DLQ depth > 0 for > 5 min.
+  DLQ_DEPTH_ALERT_WINDOW_SECONDS: "300"
+  DLQ_DEPTH_POLL_INTERVAL_SECONDS: "30"

@@ -1,0 +1,66 @@
+# Phase 4 Day-0 — Migration bootstrap Job for the REAL crm-staging namespace.
+#
+# Why this exists: a fresh Postgres PVC comes up EMPTY (no tables, no pgcrypto).
+# The API boots and /readyz goes green (it only pings the connection), but the
+# first write 500s with `relation "customers" does not exist`. On 2026-06-13 this
+# bit us on local Kind and had to be fixed by hand. This Job makes the fix
+# declarative and part of every staging bring-up.
+#
+# It generalises overlays/staging-24h/bootstrap-job.yaml with two corrections:
+#   1. It applies database/schema.sql FIRST, then migrations 002..007. The 24h
+#      script applied only the migrations — but 007 ALTERs the `customers` table
+#      that schema.sql creates, so on a truly empty DB the 24h script would fail.
+#   2. It is IDEMPOTENT: if `customers` already exists it no-ops, so re-applying
+#      the overlay (or a Job retry) never double-applies forward-only migrations.
+#
+# SQL is mounted from a configMapGenerator (see kustomization.yaml) so the files
+# under database/ stay the single source of truth — no image build required.
+#
+# Connection: DATABASE_URL comes from the same `api-secrets` the API uses.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: crm-staging-migrate
+  labels:
+    app.kubernetes.io/part-of: crm-phase3
+    app.kubernetes.io/component: db-migrate
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: crm-phase3
+        app.kubernetes.io/component: db-migrate
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          # postgres:16-alpine ships psql; we only need the client here.
+          image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/sql/run-migrations.sh"]
+          envFrom:
+            - secretRef:
+                name: api-secrets        # provides DATABASE_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits:   { cpu: 250m, memory: 128Mi }
+          volumeMounts:
+            - name: sql
+              mountPath: /sql
+      volumes:
+        - name: sql
+          configMap:
+            name: crm-migrations
+            defaultMode: 0o555

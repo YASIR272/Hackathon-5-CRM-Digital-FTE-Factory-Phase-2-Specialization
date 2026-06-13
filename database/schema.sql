@@ -1,7 +1,17 @@
 -- ============================================================
--- Phase 2: CRM Digital FTE Factory - Database Schema
+-- CRM Digital FTE Factory - Database Schema
 -- ============================================================
--- This file will contain the PostgreSQL schema for Phase 2.
+-- Baseline schema from Phase 2 (customers, tickets, interactions,
+-- customer_memory). Phase 3 additions (processed_messages,
+-- gmail_checkpoints, secret_rotation_log, pii_access_log,
+-- customer_identity_resolution) are applied via forward-only
+-- migrations under ./migrations/ and are NOT duplicated here.
+--
+-- Run order:
+--   1. Apply this file once to initialise a fresh database.
+--   2. Apply migrations in ./migrations/ in ascending numeric order
+--      (alembic or plain psql). Every up.sql has a matching
+--      down.sql tested in CI.
 -- ============================================================
 
 CREATE TABLE customers (

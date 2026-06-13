@@ -1,0 +1,72 @@
+# T024 — Promtail helm values.
+#
+# Chart: grafana/promtail. Runs as a DaemonSet on every node; tails
+# /var/log/pods/* and pushes to the Loki SingleBinary Service installed
+# from values-staging.yaml.
+#
+# Requirements per Phase 3 spec:
+#   - Structured-log ingestion from every pod (FR-026).
+#   - `correlation_id` indexed within ≤10s end-to-end (SC-019).
+#   - PII-redacted at source (T012 PIIRedactor handles this in-process;
+#     Promtail does NOT re-redact — the contract is "the application
+#     never emits raw PII"). See README.md → "PII contract".
+
+config:
+  clients:
+    - url: http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push
+      tenant_id: ""           # Loki auth_enabled=false → tenant_id is ignored.
+
+  # Each pod log line is JSON (structlog/python-json-logger output). The
+  # pipeline below parses the JSON, lifts `correlation_id`, `level`, and
+  # `service` to LABELS so they are queryable in O(log n) without a regex
+  # scan. Everything else stays in the line body.
+  snippets:
+    pipelineStages:
+      - cri: {}                                    # K8s CRI envelope strip.
+      - json:
+          expressions:
+            level: level
+            service: service
+            correlation_id: correlation_id
+            event: event
+      - labels:
+          level:
+          service:
+          correlation_id:
+      - timestamp:
+          source: time
+          format: RFC3339Nano
+          fallback_formats:
+            - RFC3339
+            - UnixNs
+            - UnixMs
+
+# Standard tolerations: ship logs from control-plane nodes too so chaos
+# scenarios that target system pods are still observable.
+tolerations:
+  - effect: NoSchedule
+    operator: Exists
+  - effect: NoExecute
+    operator: Exists
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 256Mi
+
+# DaemonSet host-path mount is the upstream default; pinned here to make
+# the contract explicit and reviewable.
+daemonset:
+  enabled: true
+
+serviceMonitor:
+  enabled: true
+  labels:
+    release: prometheus
+
+rbac:
+  create: true
+  pspEnabled: false

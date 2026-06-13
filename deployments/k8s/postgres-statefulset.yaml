@@ -28,6 +28,31 @@ spec:
               value: crm_user
             - name: POSTGRES_PASSWORD
               value: changeme
+          # startupProbe: give crash-recovery fsync time to finish on an unclean
+          # restart BEFORE liveness can kill the pod. On 2026-06-13 a ~90s liveness
+          # window restart-looped postgres forever mid-recovery. failureThreshold:60
+          # × period:10s = up to 10 min of recovery headroom; once it passes once,
+          # liveness/readiness take over normally.
+          startupProbe:
+            exec:
+              command: ["/bin/sh", "-c", "exec pg_isready -U \"$POSTGRES_USER\" -h 127.0.0.1 -p 5432"]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60
+            successThreshold: 1
+          livenessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "exec pg_isready -U \"$POSTGRES_USER\" -h 127.0.0.1 -p 5432"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "exec pg_isready -U \"$POSTGRES_USER\" -h 127.0.0.1 -p 5432"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
           volumeMounts:
             - name: postgres-data
               mountPath: /var/lib/postgresql/data

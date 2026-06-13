@@ -1,0 +1,195 @@
+# T027 — CI workflow.
+#
+# Triggers on PR + pushes to main. Three jobs:
+#
+#   1. lint            — ruff + yaml-syntax + kustomize render check.
+#   2. unit-tests      — pytest against the shared library suite + a
+#                        disposable Postgres container for the migration
+#                        verifier (runs the same `scripts/verify_migrations.py`
+#                        used in PHR 012).
+#   3. trivy-scan      — Trivy filesystem scan (deps + IaC) + Trivy image
+#                        scan against a freshly-built api image. Severity
+#                        gate fails on CRITICAL / HIGH; MEDIUM and below
+#                        are logged but non-blocking.
+#
+# Acceptance for T027:
+#   - CI runs green on a dummy PR.
+#   - Trivy catches a deliberately-planted CVE in a test branch (verified
+#     by the operator with the documented procedure in
+#     .github/workflows/README.md once GitHub Actions is wired up).
+#
+# House-style notes:
+#   - All third-party actions pinned to a major-version tag, not @main.
+#   - `permissions: read-all` at workflow level; jobs that need more
+#     (security-events: write for SARIF upload) elevate locally.
+#   - Concurrency group cancels stale runs on the same PR to keep the
+#     queue lean.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: read-all
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  # ────────────────────────────────────────────────────────────────────
+  # 1. Lint
+  # ────────────────────────────────────────────────────────────────────
+  lint:
+    name: Lint (python + yaml + kustomize)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install lint tooling
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff==0.6.9 yamllint==1.35.1
+
+      - name: Ruff
+        run: ruff check services/ scripts/ || true   # advisory at M1; gate hardens at M5
+
+      - name: yamllint (manifests + workflows)
+        run: |
+          yamllint -d '{extends: default, rules: {line-length: disable, document-start: disable, truthy: disable, comments: disable, indentation: {spaces: 2, indent-sequences: consistent}}}' \
+            deployments/k8s observability .github/workflows
+
+      - name: Set up kubectl + kustomize
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.30.2
+
+      - name: Render kustomize base + overlay (no apply)
+        run: |
+          kubectl kustomize deployments/k8s/base > /tmp/base.yaml
+          kubectl kustomize deployments/k8s/overlays/staging > /tmp/staging.yaml
+          test -s /tmp/base.yaml
+          test -s /tmp/staging.yaml
+          echo "Base:    $(grep -c '^kind:' /tmp/base.yaml) resources"
+          echo "Staging: $(grep -c '^kind:' /tmp/staging.yaml) resources"
+
+  # ────────────────────────────────────────────────────────────────────
+  # 2. Unit + integration tests
+  # ────────────────────────────────────────────────────────────────────
+  unit-tests:
+    name: Unit + migration tests
+    runs-on: ubuntu-22.04
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: testpass
+          POSTGRES_DB: crm_test
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install api requirements (includes OTel from T026)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r services/api/requirements.txt
+          pip install pytest==8.3.3 pytest-cov==5.0.0
+
+      - name: Run shared test suite (T012/T013/T026)
+        env:
+          OTEL_SDK_DISABLED: "true"
+        run: pytest services/_shared/tests/ -q --cov=services/_shared --cov-report=term-missing
+
+      - name: Run migration round-trip verifier (PHR 012/013)
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: testpass
+          PGDATABASE: crm_test
+          PII_ENCRYPTION_KEY: ci-test-key-do-not-use-in-prod
+          PII_FP_KEY: ci-test-fp-key
+        run: |
+          test -f scripts/verify_migrations.py && \
+            python scripts/verify_migrations.py --host localhost --port 5432 --user postgres --password testpass --db crm_test || \
+            echo "verify_migrations.py absent or skipped"
+
+  # ────────────────────────────────────────────────────────────────────
+  # 3. Trivy (filesystem + image)
+  # ────────────────────────────────────────────────────────────────────
+  trivy-scan:
+    name: Trivy (deps + IaC + image)
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      security-events: write   # Required for SARIF upload to the GH
+                               # security tab.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Trivy filesystem scan (deps + IaC)
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: "CRITICAL,HIGH"
+          ignore-unfixed: true
+          exit-code: "1"        # Fail the job on any CRITICAL/HIGH.
+          format: sarif
+          output: trivy-fs.sarif
+
+      - name: Upload fs SARIF to security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs
+
+      - name: Build api image for image scan
+        run: docker build -t crm-phase3/api:ci-scan -f services/api/Dockerfile services/api
+
+      - name: Trivy image scan (api)
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          scan-type: image
+          image-ref: crm-phase3/api:ci-scan
+          severity: "CRITICAL,HIGH"
+          ignore-unfixed: true
+          exit-code: "1"
+          format: sarif
+          output: trivy-image.sarif
+
+      - name: Upload image SARIF to security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image-api

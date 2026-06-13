@@ -1,0 +1,14 @@
+# Grafana datasource provisioning — Phase 3 minimal bootstrap
+# Scope: wire Grafana to the Prometheus instance defined in
+# observability/prometheus/prometheus.yml. Dashboards are provisioned
+# separately in tasks.md T023.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false

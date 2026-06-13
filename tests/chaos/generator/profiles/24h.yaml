@@ -1,0 +1,43 @@
+# T085 — 24-hour gate traffic profile.
+#
+# Declarative profile consumed by tests/chaos/generator/traffic_gen.py via
+# `--profile tests/chaos/generator/profiles/24h.yaml`. Every value here maps to
+# an existing generator knob (CLI flag or env var) so the profile is a
+# convenience wrapper, not a second code path.
+#
+# Target profile (from tasks.md T085):
+#   - channel mix 40/35/25 (webform / gmail / whatsapp)
+#   - 100 msg/min baseline
+#   - 500 msg/min spikes every 2h (120 min)
+#   - 20% multi-channel customers
+#   - 24-hour duration (1440 min)
+#
+# Acceptance (T085): a 10-minute dry-run reproduces this exact profile in the
+# dashboards. The dry-run itself is operator-gated (needs the staging-24h env +
+# probe APIs); this file makes the profile reproducible and reviewable.
+
+name: phase3-24h-gate
+
+# Maps to --duration (minutes). 1440 = 24h.
+duration_minutes: 1440
+
+# Maps to --rate (baseline msg/min).
+baseline_rate: 100
+
+# Maps to --spike-rate / --spike-interval (msg/min, minutes-between-spikes).
+spike_rate: 500
+spike_interval_minutes: 120
+
+# Maps to CHANNEL_MIX env (webform,gmail,whatsapp percentages).
+channel_mix:
+  webform: 40
+  gmail: 35
+  whatsapp: 25
+
+# Maps to MULTI_CHANNEL_RATIO env (0.0–1.0).
+multi_channel_ratio: 0.20
+
+# Equivalent one-liner (what the profile expands to):
+#   CHANNEL_MIX=40,35,25 MULTI_CHANNEL_RATIO=0.20 \
+#   python tests/chaos/generator/traffic_gen.py --enable \
+#     --duration 1440 --rate 100 --spike-rate 500 --spike-interval 120

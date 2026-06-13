@@ -1,0 +1,21 @@
+# Let's Encrypt staging ClusterIssuer.
+# Use this first to validate HTTP-01 wiring without consuming the
+# production rate limit (50 certs / registered domain / week).
+# Certificates issued by this issuer are NOT trusted by default browsers
+# or system CA bundles — verification requires `curl -k`.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+  labels:
+    app.kubernetes.io/part-of: crm-phase3
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    email: ACME_EMAIL                       # TODO: replace with team ops email before apply
+    privateKeySecretRef:
+      name: letsencrypt-staging-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx

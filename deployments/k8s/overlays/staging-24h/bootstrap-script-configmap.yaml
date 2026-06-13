@@ -1,0 +1,57 @@
+# T084 — Bootstrap script for the gate-bootstrap Job.
+#
+# Kept as a ConfigMap (not baked into an image) so the exact steps the gate runs
+# are reviewable in git and editable without an image rebuild. Mirrors
+# database/create_kafka_topics.sh + the numbered migrations under
+# database/migrations/, and adds the `.dlq` topics the Phase 3 DLQ handler needs.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gate-bootstrap-script
+  labels:
+    app.kubernetes.io/part-of: crm-phase3
+    app.kubernetes.io/component: gate-bootstrap
+data:
+  bootstrap.sh: |
+    #!/bin/sh
+    # Fresh-state bootstrap for the 24-hour gate namespace (staging-24h).
+    set -eu
+
+    echo "=== [1/2] Applying migrations against an empty database ==="
+    # DATABASE_URL is provided by the api-secrets ExternalSecret.
+    for f in $(ls /migrations/*.up.sql | sort); do
+      echo "  applying $(basename "$f")"
+      psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -f "$f"
+    done
+
+    echo "=== [2/2] Creating fresh Kafka topics (incl. DLQ) ==="
+    BROKER="${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}"
+    REPLICATION="${KAFKA_REPLICATION:-3}"
+    PARTITIONS="${KAFKA_PARTITIONS:-3}"
+
+    # Phase 3 topic set = Phase 2 ingest/outbound topics + per-channel DLQ.
+    TOPICS="
+      inbound.email
+      inbound.whatsapp
+      inbound.webform
+      tickets.created
+      tickets.escalated
+      responses.generated
+      memory.updated
+      inbound.email.dlq
+      inbound.whatsapp.dlq
+      inbound.webform.dlq
+      responses.generated.dlq
+    "
+
+    for TOPIC in $TOPICS; do
+      echo "  creating $TOPIC (idempotent)"
+      kafka-topics.sh \
+        --bootstrap-server "$BROKER" \
+        --create --if-not-exists \
+        --topic "$TOPIC" \
+        --replication-factor "$REPLICATION" \
+        --partitions "$PARTITIONS"
+    done
+
+    echo "=== Bootstrap complete: empty DB migrated + fresh topics created ==="

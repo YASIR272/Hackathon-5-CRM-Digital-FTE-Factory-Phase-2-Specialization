@@ -30,6 +30,16 @@ spec:
           value: "postgresql://crm_user:crm_local_pass@postgresql.crm-staging.svc.cluster.local:5432/crm_db"
         - name: LOG_LEVEL
           value: "INFO"
+        # PII at-rest encryption (Constitution §V / FR-019). When BOTH keys
+        # are present the customer write path encrypts email/phone/name and
+        # dedups on email_fingerprint; absent → graceful plaintext fallback.
+        # These are LOCAL-ONLY test keys — production sources them from the
+        # ExternalSecret (deployments/k8s/secrets/20-externalsecret-api.yaml).
+        # Requires migration 007 applied to the local DB before enabling.
+        - name: PII_ENCRYPTION_KEY
+          value: "local-dev-pii-encryption-key-not-for-prod"
+        - name: PII_FP_KEY
+          value: "local-dev-pii-fingerprint-key-not-for-prod"
         envFrom:
         - secretRef:
             name: api-local-secret
@@ -37,13 +47,13 @@ spec:
             name: api-config
         livenessProbe:
           httpGet:
-            path: /health
+            path: /livez
             port: http
           initialDelaySeconds: 10
           periodSeconds: 10
         readinessProbe:
           httpGet:
-            path: /health
+            path: /readyz
             port: http
           initialDelaySeconds: 5
           periodSeconds: 5

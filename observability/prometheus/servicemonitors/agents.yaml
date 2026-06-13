@@ -1,0 +1,22 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: agents
+  namespace: crm-staging
+  labels:
+    app.kubernetes.io/name: agents
+    app.kubernetes.io/part-of: crm-phase3
+    release: prometheus
+spec:
+  namespaceSelector:
+    matchNames:
+      - crm-staging
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: agents
+      app.kubernetes.io/part-of: crm-phase3
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s

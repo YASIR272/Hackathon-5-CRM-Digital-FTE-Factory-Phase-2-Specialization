@@ -1,0 +1,27 @@
+# Keep the api image lean — only ship what `python run.py` needs.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.coverage.*
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Local dev artifacts that must never leak into the image
+.env
+.env.*
+*.log
+*.sqlite
+
+# VCS + editor
+.git/
+.gitignore
+.idea/
+.vscode/
+*.swp
+
+# Tests + jobs not needed at runtime
+# (kept conservative: we DO ship `jobs/` because pii_backfill is a CronJob target)
+tests/

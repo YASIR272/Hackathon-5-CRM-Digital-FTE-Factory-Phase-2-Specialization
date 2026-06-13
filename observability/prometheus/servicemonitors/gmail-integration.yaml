@@ -1,0 +1,22 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: gmail-integration
+  namespace: crm-staging
+  labels:
+    app.kubernetes.io/name: gmail-integration
+    app.kubernetes.io/part-of: crm-phase3
+    release: prometheus
+spec:
+  namespaceSelector:
+    matchNames:
+      - crm-staging
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gmail-integration
+      app.kubernetes.io/part-of: crm-phase3
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s

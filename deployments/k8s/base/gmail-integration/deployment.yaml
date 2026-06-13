@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gmail-integration
+  labels:
+    app.kubernetes.io/name: gmail-integration
+    app.kubernetes.io/part-of: crm-phase3
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gmail-integration
+      app.kubernetes.io/part-of: crm-phase3
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gmail-integration
+        app.kubernetes.io/part-of: crm-phase3
+      annotations:
+        # T051: forces a rolling restart only when the projected secret
+        # value changes (set by the External Secrets Operator's
+        # reloader). The SIGHUP path below is the no-restart fast lane;
+        # this annotation is the safety net for the worst case.
+        crm.phase3/sighup-on-secret-change: "gmail-integration-secrets"
+    spec:
+      serviceAccountName: gmail-integration
+      containers:
+        - name: gmail-integration
+          image: gmail-integration:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: metrics
+              containerPort: 8003
+          envFrom:
+            - configMapRef:
+                name: gmail-integration-config
+            # envFrom retained as the boot-time path. The volume mount
+            # below is the live-rotation path used by the SIGHUP reload
+            # handler in services/gmail-integration/src/secret_reload.py.
+            - secretRef:
+                name: gmail-integration-secrets
+          volumeMounts:
+            - name: gmail-integration-secrets
+              mountPath: /var/run/secrets/gmail-integration
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: gmail-integration-secrets
+          secret:
+            secretName: gmail-integration-secrets
+            # 0o400 (decimal 256): read-only for the process's own UID;
+            # no sidecar needs these files.
+            defaultMode: 256
