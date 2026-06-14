@@ -1,9 +1,11 @@
 # Phase 4 — Staging Deployment & Production Gate
 
 **Owner:** Technical Lead
-**Status:** 🟢 **Local Validation COMPLETE (2026-06-13)** — closed on local Kind at **82/100**.
-Remaining 18 pts (real EKS cluster + 24h gate) are a production-readiness milestone,
-carried forward. See `../docs/PROJECT-CLOSURE-REPORT.md` and `docs/status/session-2026-06-13.md`.
+**Status:** ✅ **PROJECT CLOSED — `v1.0.0` — 82/100 (2026-06-13).** Local Kind validation
+**re-confirmed at close**: `deploy.sh --verify-only` healthy · `e2e-smoke.sh --pf` **7/7** ·
+`local-validation.sh` **46/0/1** · **291 tests pass / 2 skip**. Remaining 18 pts (real EKS
+cluster + 24h gate) are a production-readiness milestone, carried forward.
+See `../docs/PROJECT-CLOSURE-REPORT.md` and `docs/status/session-2026-06-13.md`.
 **Predecessor:** Phase 3 Integration (BUILD-COMPLETE; see `../docs/phase3-to-phase4-transition.md`)
 
 ---
