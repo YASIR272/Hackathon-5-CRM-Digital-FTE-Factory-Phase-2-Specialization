@@ -1,11 +1,22 @@
 # CRM Digital FTE Factory — Phase 3: Integration
 
-> **✅ PROJECT CLOSED — `v1.0.0` — 82/100 (2026-06-13).** Build-complete and **fully
-> validated on local Kind**: smoke 7/7, local-validation 46/0/1, 291 tests, PII encrypted
-> at rest, DB migration Job + postgres startupProbe shipped & proven. The remaining 18
-> points are a **production-readiness milestone** (real EKS cluster + 24-hour chaos gate)
-> with no AWS account this engagement — all tooling is built and ready to run.
-> Full write-up: [`docs/PROJECT-CLOSURE-REPORT.md`](docs/PROJECT-CLOSURE-REPORT.md).
+<div align="center">
+
+### ✅ PROJECT CLOSED — `v1.0.0`
+
+**Score: 82 / 100**  ·  **Closed: 2026-06-13**  ·  **Status: Build-complete + validated on local Kind**
+
+</div>
+
+> **Validated locally:** smoke **7/7 green**, local-validation **46 / 0 / 1**, **291 unit tests passing**,
+> PII proven encrypted at rest, DB migration Job + Postgres `startupProbe` shipped and verified live on Kind.
+>
+> **The open 18 points are a production-readiness milestone**, not missing work — a real EKS cluster plus a
+> 24-hour chaos gate. No AWS account was in scope for this engagement; all tooling for that milestone is
+> built, documented, and ready to run.
+>
+> 📄 Full write-up: **[`docs/PROJECT-CLOSURE-REPORT.md`](docs/PROJECT-CLOSURE-REPORT.md)**  ·
+> 🧪 Run it yourself: **[How to Run & Test](#how-to-run--test)**
 
 **Phase 3: Integration** — Production-grade multi-channel customer success platform with live Gmail, WhatsApp, and Web Form integrations, to be validated through a 24-hour chaos gate.
 
@@ -237,6 +248,70 @@ Phase 3 completion is validated through automated scorecard:
 ### For Developers
 - Phase 3 implementation is complete
 - Phase 4 backlog: additional channels, advanced agent capabilities, production hardening
+
+## How to Run & Test
+
+This section is the **push-button path** to bring the platform up on a local
+[Kind](https://kind.sigs.k8s.io/) cluster and prove it works. Every command below is verified
+against the shipped scripts.
+
+### Prerequisites
+- **Docker Desktop** (running)
+- **Kind** — a `kind.exe` is bundled at the repo root, or install via `go install sigs.k8s.io/kind`
+- **kubectl** — configured to talk to the Kind cluster
+- **Python 3.11** with `pip install -r requirements.txt` (for the unit suite)
+
+### 1. Run the unit/integration test suite (no cluster required)
+```bash
+# Runs every service's pytest package, sums real pass/fail/skip, exits non-zero on any failure.
+bash scripts/run-all-tests.sh
+# Expected: 291 passed, 2 skipped
+```
+
+### 2. Stand up the local Kind cluster
+```bash
+# Create the cluster (control-plane with :80/:443 port mappings)
+./kind.exe create cluster --config kind-config.yaml --name crm-phase3
+
+# Apply the staging overlay (namespace: crm-staging)
+kubectl apply -k deployments/k8s/overlays/staging
+
+# Wait for pods to come up
+kubectl get pods -n crm-staging -w
+```
+
+### 3. Smoke test the live cluster (end-to-end)
+```bash
+# Proves the 6 locally-testable capabilities in one run:
+#   /livez · /readyz · create customer · duplicate-email 409 · read-decrypt · ciphertext-at-rest
+bash scripts/local-smoke.sh
+# Expected: PASS on all checks (smoke 7/7 green)
+```
+
+### 4. Full local validation gate
+```bash
+# Tallies every locally-testable component (manifests, migrations, tests, security controls)
+# and prints a single PASS/FAIL/SKIP summary.
+bash scripts/local-validation.sh
+# Expected: 46 passed / 0 failed / 1 skipped
+```
+
+### 5. Phase 4 E2E smoke (real API contracts, port-forwarded)
+```bash
+# Hits the real /health, /metrics, and webform contracts via port-forward.
+bash phase4/testing/e2e-smoke.sh --pf
+# Expected: 7/7 green
+```
+
+### Tear down
+```bash
+./kind.exe delete cluster --name crm-phase3
+```
+
+> **What "82/100" means in practice:** steps 1–5 all pass locally today. The remaining 18 points
+> require a real cloud cluster and the **24-hour chaos gate** (`phase4/chaos-gate/`), which is fully
+> scripted and ready but out of scope for this engagement. See
+> [`docs/PROJECT-CLOSURE-REPORT.md`](docs/PROJECT-CLOSURE-REPORT.md) for the full breakdown.
 
 ## Contributing
 

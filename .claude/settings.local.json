@@ -139,7 +139,16 @@
       "Bash(sed 's/\\\\x1b\\\\[[0-9;]*m//g' /tmp/lv6.txt)",
       "Bash(git check-ignore *)",
       "Bash(grep -iE '\\\\.exe$')",
-      "Bash(grep -iE 'AKIA[0-9A-Z]{16}|-----BEGIN.*PRIVATE KEY|sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{36}|xox[baprs]-')"
+      "Bash(grep -iE 'AKIA[0-9A-Z]{16}|-----BEGIN.*PRIVATE KEY|sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{36}|xox[baprs]-')",
+      "Bash(git commit *)",
+      "Bash(git tag -a v1.0.0 -m 'v1.0.0 — CRM Digital FTE Factory *)",
+      "Bash(git rev-list *)",
+      "Bash(sed -n '/VALIDATION SUMMARY/,$p')",
+      "Bash(sed 's/\\\\x1b\\\\[[0-9;]*m//g' /tmp/final-lv.txt)",
+      "Bash(awk '{p+=$1} /skipped/{s+=$3} END{print p\" passed, \"s\" skipped\"}')",
+      "Bash(sed -n '3p' README.md)",
+      "Bash(sed -n '4p' phase4/README.md)",
+      "Bash(git tag -f -a v1.0.0 -m 'v1.0.0 — CRM Digital FTE Factory *)"
     ]
   }
 }
